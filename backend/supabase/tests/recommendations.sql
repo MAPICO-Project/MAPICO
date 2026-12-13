@@ -137,28 +137,30 @@ reset role;
 
 set local role authenticated;
 select set_config('request.jwt.claim.sub','74000000-0000-4000-8000-000000000001',true);
-do $$ declare recommendation_one uuid; recommendation_two uuid; recommendation_other uuid; outfit_one uuid; outfit_two uuid; accepted jsonb; begin
+do $$ declare recommendation_one uuid; recommendation_two uuid; recommendation_other uuid; outfit_one uuid; outfit_two uuid; accepted jsonb; target date; begin
+ -- 추천 날짜는 사용자 시간대(Asia/Seoul) 기준이다. UTC의 current_date와 다를 수 있어서 추천 요청의 target_date를 쓴다.
  recommendation_one:=(select id from public.recommendation_requests where user_id=auth.uid() and status='ready' order by created_at,id limit 1);
+ target:=(select target_date from public.recommendation_requests where id=recommendation_one);
  recommendation_two:=(select id from public.recommendation_requests where user_id=auth.uid() and status='ready' and id<>recommendation_one limit 1);
  recommendation_other:=current_setting('test.other_recommendation')::uuid;
  outfit_one:=(select id from public.outfit_recommendations where request_id=recommendation_one);
  outfit_two:=(select id from public.outfit_recommendations where request_id=recommendation_two);
- begin perform public.accept_my_recommendation(recommendation_other,current_setting('test.other_outfit')::uuid,current_date,'accept-cross');
+ begin perform public.accept_my_recommendation(recommendation_other,current_setting('test.other_outfit')::uuid,target,'accept-cross');
   raise exception 'FAIL cross owner accept'; exception when no_data_found then null; end;
- accepted:=public.accept_my_recommendation(recommendation_one,outfit_one,current_date,'accept-one');
+ accepted:=public.accept_my_recommendation(recommendation_one,outfit_one,target,'accept-one');
  perform set_config('test.accepted_recommendation',recommendation_one::text,true);
  perform set_config('test.accepted_outfit',outfit_one::text,true);
  perform set_config('test.accepted_ootd',accepted->>'ootd_id',true);
- if accepted->>'replayed'<>'false' or public.accept_my_recommendation(recommendation_one,outfit_one,current_date,'accept-one')->>'replayed'<>'true'
+ if accepted->>'replayed'<>'false' or public.accept_my_recommendation(recommendation_one,outfit_one,target,'accept-one')->>'replayed'<>'true'
  then raise exception 'FAIL accept replay'; end if;
- if public.accept_my_recommendation(recommendation_one,outfit_one,current_date,'accept-one-again')->>'ootd_id'<>accepted->>'ootd_id'
+ if public.accept_my_recommendation(recommendation_one,outfit_one,target,'accept-one-again')->>'ootd_id'<>accepted->>'ootd_id'
  then raise exception 'FAIL same outfit different key replay'; end if;
- begin perform public.accept_my_recommendation(recommendation_two,outfit_two,current_date,'accept-one');
+ begin perform public.accept_my_recommendation(recommendation_two,outfit_two,target,'accept-one');
   raise exception 'FAIL accept idempotency conflict'; exception when raise_exception then if sqlerrm<>'idempotency_conflict' then raise; end if; end;
  -- 2026-10-10: a different outfit on the same day adds a second record instead of conflicting.
- perform set_config('test.second_accept',public.accept_my_recommendation(recommendation_two,outfit_two,current_date,'accept-two')->>'ootd_id',true);
+ perform set_config('test.second_accept',public.accept_my_recommendation(recommendation_two,outfit_two,target,'accept-two')->>'ootd_id',true);
  if current_setting('test.second_accept')=accepted->>'ootd_id'
- or (select count(*) from public.ootd_entries where user_id=auth.uid() and worn_on=current_date)<>2
+ or (select count(*) from public.ootd_entries where user_id=auth.uid() and worn_on=target)<>2
  then raise exception 'FAIL same-day second acceptance'; end if;
 end $$;
 reset role;
@@ -169,7 +171,8 @@ set local role authenticated;
 select set_config('request.jwt.claim.sub','74000000-0000-4000-8000-000000000001',true);
 do $$ declare replay jsonb; begin
  replay:=public.accept_my_recommendation(current_setting('test.accepted_recommendation')::uuid,
-  current_setting('test.accepted_outfit')::uuid,current_date,'accept-after-expiry');
+  current_setting('test.accepted_outfit')::uuid,
+  (select target_date from public.recommendation_requests where id=current_setting('test.accepted_recommendation')::uuid),'accept-after-expiry');
  if replay->>'ootd_id'<>current_setting('test.accepted_ootd') then raise exception 'FAIL existing day replay ordering'; end if;
 end $$;
 reset role;
@@ -178,14 +181,15 @@ set local role authenticated;
 select set_config('request.jwt.claim.sub','74000000-0000-4000-8000-000000000002',true);
 do $$ begin
  begin perform public.accept_my_recommendation(current_setting('test.other_recommendation')::uuid,
-  current_setting('test.other_outfit')::uuid,current_date,'accept-inactive');
+  current_setting('test.other_outfit')::uuid,
+  (select target_date from public.recommendation_requests where id=current_setting('test.other_recommendation')::uuid),'accept-inactive');
   raise exception 'FAIL inactive garment accepted'; exception when raise_exception then
   if sqlerrm<>'outfit_items_unavailable' then raise; end if; end;
 end $$;
 reset role;
 do $$ begin
  if not exists(select 1 from public.ootd_entries where user_id='74000000-0000-4000-8000-000000000001'
-  and worn_on=current_date and wear_status='worn' and visibility='private' and saved_outfit_id is null
+  and worn_on=(select target_date from public.recommendation_requests where id=current_setting('test.accepted_recommendation')::uuid) and wear_status='worn' and visibility='private' and saved_outfit_id is null
   and weather_snapshot_id is not null and item_snapshot->0->>'unavailable'='false')
  then raise exception 'FAIL accepted OOTD shape'; end if;
  if not exists(select 1 from public.recommendation_requests where weather_was_stale=false and preference_snapshot='[]')
