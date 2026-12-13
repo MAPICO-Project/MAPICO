@@ -85,7 +85,8 @@ do $$ declare created jsonb; replay jsonb; saved uuid; ootd uuid; planned uuid; 
  then raise exception 'FAIL same-day second record'; end if;
  begin perform public.create_my_ootd(current_date-2,array['76500000-0000-4000-8000-000000000003'::uuid],null,null,'planned',null,null,null,'ootd-planned-new');
   raise exception 'FAIL planned creatable'; exception when invalid_parameter_value then null; end;
- begin perform public.create_my_ootd(current_date+1,array['76500000-0000-4000-8000-000000000003'::uuid],null,null,'worn',null,null,null,'ootd-future');
+ -- 사용자 시간대(Asia/Seoul)는 UTC보다 하루 앞설 수 있다. current_date+1은 서울 기준 오늘일 수 있어서 +2로 미래를 확인한다.
+ begin perform public.create_my_ootd(current_date+2,array['76500000-0000-4000-8000-000000000003'::uuid],null,null,'worn',null,null,null,'ootd-future');
   raise exception 'FAIL future worn'; exception when invalid_parameter_value then null; end;
  created:=public.create_my_ootd(current_date-1,array['76500000-0000-4000-8000-000000000003'::uuid],null,null,'worn',null,null,null,'ootd-planned');
  planned:=(created->>'ootd_id')::uuid;
