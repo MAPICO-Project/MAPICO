@@ -3,8 +3,7 @@
 // 키는 AI_CALLBACK_V1_SECRET이다. 값이 없으면 AI 서버와 같은 이름인 AI_CALLBACK_HMAC_SECRET을 쓴다.
 // 내부 값(event_id·attempt·lease_token)은 AI가 보내지 않는다. 백엔드가 보낼 때 저장한 dispatch 행에서 꺼낸다.
 // 저장은 기존 apply_analysis_result를 감싼 apply_analysis_ai_result 하나로 한다(작업·초안·자산·배치·임베딩이 한 트랜잭션).
-// 임시 호환(2026-12-12): 현재 Modal 배포본은 예전 형식(x-worker-* 헤더, status, items[].attributes)으로 보낸다.
-// 이 형식도 같은 키로 서명을 확인하고 v1 모양으로 바꿔 같은 검증을 거친다. AI #193이 Modal에 배포되면 workerPayload와 x-worker-* 읽기를 지운다.
+// Modal은 항목을 items[].attributes에 담는다. 원문 서명을 확인한 뒤 v1 형식으로 변환해 검증한다.
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { baseHeaders, failure } from './errors.js';
 import { imageMetadata, rawBody } from './analysis-callback.js';
@@ -71,15 +70,17 @@ function validEmbedding(value) {
     value.every(n => typeof n === 'number' && Number.isFinite(n) && Math.abs(n) <= 1);
 }
 
-// 예전 형식(AI app/callback.py _to_be_payload)을 v1 AnalyzeResult 모양으로 바꾼다. v1 형식이면 그대로 돌려준다.
+// Modal 90e46f6은 status를 result_status로 바꿨지만 model_versions와 중첩 항목은 유지했다.
 export function workerPayload(value) {
-  if (!object(value) || value.result_status !== undefined || typeof value.status !== 'string' || !object(value.model_versions)) return value;
+  if (!object(value) || value.model_version !== undefined || !object(value.model_versions)) return value;
+  if (value.result_status !== undefined && value.status !== undefined && value.result_status !== value.status) return null;
+  const status = value.result_status === undefined ? value.status : value.result_status;
   const items = Array.isArray(value.items) ? value.items.map(item => {
     if (!object(item) || !object(item.attributes)) return item;
     const { aesthetic_scores: styleScores, color_hex: _hex, formality: _f, activity: _a, warmth: _w, ...attributes } = item.attributes;
     return { ...attributes, style_scores: styleScores, client_item_key: item.client_item_key, cutout_path: item.mask_object_key };
   }) : value.items;
-  return { job_id: value.job_id, result_status: value.status, model_version: value.model_versions.analysis,
+  return { job_id: value.job_id, result_status: status, model_version: value.model_versions.analysis,
     embedding_model: value.embedding_model, items, errors: value.errors, overlaps: value.overlaps };
 }
 

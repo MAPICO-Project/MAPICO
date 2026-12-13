@@ -170,7 +170,7 @@ test('AI v1 callback: result_status counts follow the old contract and error mes
   assert.deepEqual(args.p_items, []); assert.equal(args.p_embedding_model, null);
 });
 
-// 임시 호환(2026-12-12): 현재 Modal 배포본의 예전 형식(AI app/callback.py _to_be_payload). AI #193 배포 뒤 이 시험도 지운다.
+// Modal의 두 배포본은 모두 app/callback.py의 _to_be_payload로 항목을 감싼다.
 function workerFormat(value = payload()) {
   return { job_id: value.job_id, event_id: null, attempt: null, lease_token: null, status: value.result_status,
     model_versions: { analysis: value.model_version }, embedding_model: value.embedding_model,
@@ -185,16 +185,57 @@ function invokeWorker({ value = workerFormat(), key = env.AI_CALLBACK_HMAC_SECRE
   return createHandler({ env: useEnv, request, rawBody: raw, createRequestId: () => requestId, now: () => new Date(Number(timestamp) * 1000) })(req, res);
 }
 
-test('AI v1 callback: 현재 Modal의 예전 형식(x-worker 서명, status, attributes)도 v1과 같게 저장한다', async () => {
+function modalFormat(value) {
+  const { status, ...body } = workerFormat(value);
+  return { ...body, result_status: status };
+}
+
+function assertSameStorageArgs(calls, v1Calls) {
+  const actual = rpcArgs(calls, 'apply_analysis_ai_result');
+  const expected = rpcArgs(v1Calls, 'apply_analysis_ai_result');
+  // 서명한 원문이 다르므로 저장 인자 중 원문 해시만 다르다.
+  assert.notEqual(actual.p_payload_hash, expected.p_payload_hash);
+  assert.deepEqual({ ...actual, p_payload_hash: expected.p_payload_hash }, expected);
+  assert.deepEqual(actual.p_embeddings['0'], embedding);
+}
+
+test('Modal 90e46f6의 x-ai 서명과 중첩 항목을 받아 v1과 같은 저장 인자를 만든다', async () => {
+  const calls = []; const v1Calls = [];
+  const value = modalFormat();
+  const result = await invoke({ value, request: stub(calls) });
+  assert.equal(result.statusCode, 200);
+  assert.deepEqual(result.body, { job_id: aiJobId, applied: true });
+  await invoke({ request: stub(v1Calls) });
+  assertSameStorageArgs(calls, v1Calls);
+  const retryCalls = [];
+  const retry = await invoke({ value, request: stub(retryCalls, { inspect: { replayed: true } }) });
+  assert.deepEqual(retry.body, { job_id: aiJobId, applied: false });
+  assert.equal(retryCalls.some(call => call.url.endsWith('/rpc/apply_analysis_ai_result')), false);
+});
+
+test('Modal의 항목 없는 실패 결과도 저장한다', async () => {
+  const calls = [];
+  const value = modalFormat(payload({ result_status: 'failed', items: [], errors: [{ code: 'STORAGE_UNAVAILABLE' }] }));
+  const result = await invoke({ value, request: stub(calls) });
+  assert.equal(result.statusCode, 200);
+  assert.equal(rpcArgs(calls, 'apply_analysis_ai_result').p_status, 'failed');
+});
+
+test('Modal의 잘못된 서명과 모순된 상태, 잘못된 특징값을 DB 조회 전에 거절한다', async () => {
+  const value = modalFormat();
+  assert.equal((await invoke({ value, signature: sign(Buffer.from('other')), request: noNetwork })).statusCode, 401);
+  assert.equal((await invoke({ value: { ...value, status: 'failed' }, request: noNetwork })).statusCode, 422);
+  value.items[0].attributes.embedding = [0];
+  assert.equal((await invoke({ value, request: noNetwork })).statusCode, 422);
+});
+
+test('AI v1 callback: 예전 Modal 형식(x-worker 서명, status, attributes)도 v1과 같게 저장한다', async () => {
   const workerEnv = { ...env, AI_CALLBACK_V1_SECRET: '' };
   const v1Calls = []; await invoke({ request: stub(v1Calls), useEnv: { ...workerEnv, AI_CALLBACK_V1_SECRET: env.AI_CALLBACK_HMAC_SECRET },
     signature: sign(Buffer.from(JSON.stringify(payload())), timestamp, env.AI_CALLBACK_HMAC_SECRET) });
   const calls = []; const result = await invokeWorker({ request: stub(calls), useEnv: workerEnv });
   assert.equal(result.statusCode, 200); assert.deepEqual(result.body, { job_id: aiJobId, applied: true });
-  const expected = rpcArgs(v1Calls, 'apply_analysis_ai_result'); const actual = rpcArgs(calls, 'apply_analysis_ai_result');
-  for (const key of ['p_ai_job_id', 'p_status', 'p_model_versions', 'p_items', 'p_errors', 'p_embedding_model', 'p_embeddings']) {
-    assert.deepEqual(actual[key], expected[key], key);
-  }
+  assertSameStorageArgs(calls, v1Calls);
 });
 
 test('AI v1 callback: 예전 형식도 서명이 틀리면 네트워크 전에 거절하고, 필수 구조가 틀리면 422로 거절한다', async () => {
