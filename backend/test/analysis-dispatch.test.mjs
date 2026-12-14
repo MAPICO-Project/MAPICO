@@ -100,8 +100,8 @@ test('AI v1 dispatch timeout aborts the wait but keeps the job running so a late
   assert.equal(finish.p_accepted, true); assert.equal(finish.p_error_code ?? null, null);
 });
 
-test('AI v1 dispatch waits long enough for a Modal cold start', () => {
-  assert.ok(ANALYZE_TIMEOUT_MS >= 20000);
+test('AI v1 dispatch returns to the app quickly even while Modal is starting', () => {
+  assert.ok(ANALYZE_TIMEOUT_MS <= 3000);
 });
 
 test('without the full AI v1 configuration create keeps the old queued behaviour and calls nothing extra', async () => {
