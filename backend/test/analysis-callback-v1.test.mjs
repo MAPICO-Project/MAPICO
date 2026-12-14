@@ -246,3 +246,19 @@ test('AI v1 callback: 예전 형식도 서명이 틀리면 네트워크 전에 �
   assert.equal((await invokeWorker({ value: broken, useEnv: { ...env, AI_CALLBACK_V1_SECRET: '' }, request: stub(calls) })).statusCode, 422);
   assert.equal(calls.length, 0);
 });
+
+test('AI v1 callback: 누끼 여러 벌의 Storage 확인을 한꺼번에 하고 저장 순서는 항목 순서를 지킨다', async () => {
+  const calls = []; const base = stub(calls); let inFlight = 0; let peak = 0;
+  const request = async (url, options) => {
+    const value = String(url);
+    if (!value.endsWith('/rpc/get_analysis_cutout_fence') && !value.includes('/storage/v1/object/authenticated/')) return base(url, options);
+    inFlight += 1; peak = Math.max(peak, inFlight);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    inFlight -= 1; return base(url, options);
+  };
+  const value = payload({ items: [item(), item({ client_item_key: 'item-1', cutout_path: cutout(1) })] });
+  const result = await invoke({ value, request });
+  assert.equal(result.statusCode, 200);
+  assert.ok(peak >= 3, `storage checks ran one by one (peak ${peak})`);
+  assert.deepEqual(rpcArgs(calls, 'apply_analysis_ai_result').p_items.map(stored => stored.item_index), [0, 1]);
+});

@@ -153,16 +153,22 @@ async function applyV1(body, raw, { env, request, requestId, now }) {
       !(Date.parse(job.lease_expires_at) > now.getTime())) return failure(409, 'ANALYSIS_CONFLICT', requestId);
   const targets = new Map(dispatch.items.filter(object).map(item => [item.client_item_key, item]));
   const items = []; const embeddings = {};
+  // 보낸 업로드 대상 밖의 키, 다른 경로(cutout_path ≠ 보낸 path)는 바깥 호출 전에 거절한다.
   for (const item of body.items) {
     const target = targets.get(item.client_item_key);
-    // 보낸 업로드 대상 밖의 키, 다른 경로(cutout_path ≠ 보낸 path)는 거절한다.
     if (!target || !Number.isInteger(target.item_index) || target.object_key !== item.cutout_path ||
         !item.cutout_path.startsWith(`${dispatch.user_id}/${dispatch.batch_id}/cutouts/`)) return validation(requestId);
-    const fence = await client.getAnalysisCutoutFence(dispatch.job_id, item.cutout_path);
+  }
+  // 누끼마다 Storage 등록 확인(fence)과 파일 앞부분 읽기는 서로 기다릴 필요가 없어 한꺼번에 한다.
+  // 2026-12-14 측정: 차례로 하면 결과 저장이 2.7초, 그중 Storage가 1.5초였다. 판정 순서는 항목 순서 그대로다.
+  const checks = await Promise.all(body.items.map(item => Promise.all([
+    client.getAnalysisCutoutFence(dispatch.job_id, item.cutout_path), client.readStoragePrefix(item.cutout_path)])));
+  for (const [index, item] of body.items.entries()) {
+    const target = targets.get(item.client_item_key);
+    const [fence, read] = checks[index];
     if (fence.error) return fence.error;
     if (fence.missing || !UUID.test(fence.data?.object_id ?? '') || typeof fence.data?.object_updated_at !== 'string' ||
         !Number.isFinite(Date.parse(fence.data.object_updated_at))) return validation(requestId);
-    const read = await client.readStoragePrefix(item.cutout_path);
     if (read.error) return read.error;
     const metadata = read.missing ? null : imageMetadata(read.data);
     if (!metadata) return validation(requestId);
