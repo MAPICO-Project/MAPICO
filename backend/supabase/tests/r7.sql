@@ -59,6 +59,19 @@ do $$ declare f uuid; f2 uuid; e jsonb; saved uuid; before_n integer; n jsonb; b
  perform public.write_my_folder('add',f,null,'{"post_id":"77000000-0000-4000-8000-000000000001"}');
  perform public.write_my_folder('delete',f,null,'{}');
  if (select count(*) from public.feed_post_saves)<>1 then raise exception 'folder delete unsaved post'; end if;
+ -- 폴더 표지는 사용자가 선택한 순서를 유지한다.
+ f:=(public.write_my_folder('create',null,null,'{"name":"표지 확인"}','folder-cover-check')->>'folder_id')::uuid;
+ assert public.get_my_folder_cover(f) is null;
+ saved:=(public.create_my_saved_outfit('표지',null,array['76500000-0000-4000-8000-000000000002'::uuid,
+  '76500000-0000-4000-8000-000000000001'::uuid],null,'cover-outfit-check',array[f])->>'saved_outfit_id')::uuid;
+ n:=public.get_my_folder_cover(f);
+ assert n->>'source'='auto' and n->>'key'=n->'items'->0->>'key';
+ assert jsonb_array_length(n->'items')=2 and n->'items'->0->>'category'='bottom' and n->'items'->1->>'category'='top';
+ perform set_config('request.jwt.claim.sub','76000000-0000-4000-8000-000000000002',true);
+ begin perform public.get_my_folder_cover(f); raise exception '다른 사용자 폴더 표지가 보임';
+ exception when no_data_found then assert sqlerrm='folder_not_found'; end;
+ perform set_config('request.jwt.claim.sub','76000000-0000-4000-8000-000000000001',true);
+ perform public.write_my_folder('delete',f,null,'{}');
  -- Source and folder membership commit together; another owner's folder rolls back the outfit.
  select count(*) into before_n from public.saved_outfits;
  begin

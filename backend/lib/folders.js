@@ -2,6 +2,7 @@ import { authenticatedUser } from './profile.js';
 import { hasOnlyKeys, readJsonObject } from './json-body.js';
 import { failure } from './errors.js';
 import { signMediaReads } from './media.js';
+import { categorySet } from './taxonomy.js';
 import { readSaved } from './outfits.js';
 import { savedPostViews } from './post-saves.js';
 import { okId, nullableId, invalid, broken, reply, idem, page, cursorFor, at } from './r7-common.js';
@@ -15,6 +16,28 @@ async function folderRows(auth,id,d) {
  if(id&&!result.data.length)return {error:failure(404,'FOLDER_NOT_FOUND',d.requestId)};
  return result;
 }
+const categories = categorySet();
+async function outfitCover(auth, cover, d) {
+ const {items, bucket, source} = cover;
+ if (bucket !== 'closet-private' || source !== 'auto' || !Array.isArray(items) ||
+     items.length < 1 || items.length > 10 || cover.key !== items[0]?.key) return {error:broken(d)};
+ let previous = -1;
+ for (const item of items) {
+  if (!okId(item?.garment_id) || !categories.has(item.category) ||
+      !Number.isInteger(item.position) || item.position <= previous || item.position > 9 ||
+      typeof item.key !== 'string' || !item.key.startsWith(auth.user.id + '/') ||
+      item.key.split('/').some(part => !part || part === '.' || part === '..')) return {error:broken(d)};
+  previous = item.position;
+ }
+ // 한 코디의 옷 사진을 한 번에 서명한다. 읽을 수 없는 사진은 건너뛴다.
+ const signed = await signMediaReads(auth.client, bucket, items.map(item => item.key), d);
+ if (signed.error) return signed;
+ const visible = items.flatMap(({garment_id, category, position, key}) => {
+  const image = signed.data.get(key);
+  return image ? [{garment_id, category, position, image}] : [];
+ });
+ return {data: visible.length ? {...visible[0].image, source, items:visible} : null};
+}
 async function folderView(auth,f,d) {
  const count=await auth.client.rpc('get_my_folder_count',{p_folder_id:f.id});if(count.error)return count;
  if(!Number.isInteger(count.data)||count.data<0)return {error:broken(d)};
@@ -24,6 +47,10 @@ async function folderView(auth,f,d) {
   if(!okId(raw.data.post_id))return {error:broken(d)};
   const views=await savedPostViews(auth,[raw.data.post_id],d);if(views.error)return views;
   const post=views.data.get(raw.data.post_id); if(post?.status==='available'&&post.media[0])cover={...post.media[0],source:'auto'};
+ } else if(raw.data?.items !== undefined) {
+  const result = await outfitCover(auth, raw.data, d);
+  if(result.error)return result;
+  cover=result.data;
  } else if(raw.data) {
   const c=raw.data;
   if(!['profile-media','closet-private'].includes(c.bucket)||typeof c.key!=='string'||!c.key.startsWith(`${auth.user.id}/`)||!['upload','auto'].includes(c.source))return {error:broken(d)};

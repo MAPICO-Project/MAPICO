@@ -125,13 +125,18 @@ do $$ begin
   perform public.prepare_my_feed_images(current_setting('test.links_post')::uuid);
   raise exception '다른 계정의 사진을 요청했다';
  exception when no_data_found then assert sqlerrm='feed_post_not_found'; end;
+ begin
+  perform public.edit_and_prepare_my_feed_images(current_setting('test.links_post')::uuid,'{"caption":"변경"}');
+  raise exception '다른 계정이 초안을 수정했다';
+ exception when no_data_found then assert sqlerrm='feed_post_not_found'; end;
 end $$;
 select set_config('request.jwt.claim.sub','7a000000-0000-4000-8000-000000000001',true);
 do $$ declare post uuid:=current_setting('test.links_post')::uuid; plan jsonb; batch uuid;
 begin
- perform public.update_my_feed_post(post,false,null,false,null,false,null,true,
-  array['7a100000-0000-4000-8000-000000000001'::uuid,'7a100000-0000-4000-8000-000000000002'::uuid]);
- plan:=public.prepare_my_feed_images(post);
+ perform set_config('test.changes',jsonb_build_object('caption','최종 내용','aesthetic_id',current_setting('test.links_aesthetic'),
+  'weather_tag','rain','garment_ids',array['7a100000-0000-4000-8000-000000000001','7a100000-0000-4000-8000-000000000002'])::text,true);
+ plan:=public.edit_and_prepare_my_feed_images(post,current_setting('test.changes')::jsonb);
+ assert exists(select from public.feed_posts where id=post and caption='최종 내용' and weather_tag='rain' and visibility='private');
  assert plan->'items'->0->>'destination' like '%.png';
  assert plan->'items'->1->>'destination' like '%.jpg';
  batch:=(plan->>'batch')::uuid;
@@ -139,8 +144,16 @@ begin
   perform public.finish_my_feed_images(post,batch,true);
   raise exception '복사 전에 공개됐다';
  exception when raise_exception then assert sqlerrm='invalid_feed_state'; end;
+ -- 새 요청이 옷을 바꾼 경우 이전 요청이 새 사진을 공개하거나 지우면 안 된다.
+ plan:=public.edit_and_prepare_my_feed_images(post,current_setting('test.changes')::jsonb);
  perform public.finish_my_feed_images(post,batch,false);
- plan:=public.prepare_my_feed_images(post);
+ begin
+  perform public.finish_my_feed_images(post,batch,true);
+  raise exception '이전 요청이 새 사진을 공개했다';
+ exception when raise_exception then assert sqlerrm='invalid_feed_state'; end;
+ perform public.finish_my_feed_images(post,(plan->>'batch')::uuid,false);
+ assert exists(select from public.feed_posts where id=post and visibility='private');
+ plan:=public.edit_and_prepare_my_feed_images(post,current_setting('test.changes')::jsonb);
  perform set_config('test.images',plan::text,true);
 end $$;
 reset role;
@@ -150,6 +163,11 @@ set local role authenticated;
 select public.finish_my_feed_images(current_setting('test.links_post')::uuid,(current_setting('test.images')::jsonb->>'batch')::uuid,true);
 do $$ begin
  assert (public.prepare_my_feed_images(current_setting('test.links_post')::uuid)->>'published')::boolean;
+ assert (public.edit_and_prepare_my_feed_images(current_setting('test.links_post')::uuid,current_setting('test.changes')::jsonb)->>'published')::boolean;
+ begin
+  perform public.edit_and_prepare_my_feed_images(current_setting('test.links_post')::uuid,'{"caption":"다른 요청"}');
+  raise exception '다른 요청으로 공개된 글을 수정했다';
+ exception when raise_exception then assert sqlerrm='invalid_feed_state'; end;
 end $$;
 reset role;
 do $$ declare item jsonb; begin

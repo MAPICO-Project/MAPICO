@@ -196,9 +196,9 @@ function postBody(req, requestId, patch) {
     : new Set(['source_ootd_id', 'caption', 'aesthetic_id', 'weather_tag', 'temperature_c', 'visibility', 'garment_ids']);
   if (!hasOnlyKeys(b, allowed) || patch && Object.keys(b).length < 1 || !patch &&
       (!Object.hasOwn(b, 'caption') || (!Object.hasOwn(b, 'aesthetic_id') && !b.source_ootd_id) || b.visibility !== 'private')) return { error: validation(requestId) };
-  // 본문과 연결할 옷은 초안에서 먼저 확정한다. 사진을 공개하는 요청만 명시적으로 분리한다.
+  // 옷 사진은 공개 요청에서 작성자가 공유를 선택한 경우에만 복사한다.
   if (Object.hasOwn(b, 'share_item_images') &&
-      (b.share_item_images !== true || b.visibility !== 'public' || Object.keys(b).length !== 2)) return { error: validation(requestId) };
+      (b.share_item_images !== true || b.visibility !== 'public')) return { error: validation(requestId) };
   // garment_ids may be omitted only when importing an OOTD (its items are linked automatically).
   if (Object.hasOwn(b, 'garment_ids') && !validGarmentIds(b.garment_ids) ||
       !patch && !Object.hasOwn(b, 'garment_ids') && typeof b.source_ootd_id !== 'string') return { error: validation(requestId) };
@@ -220,9 +220,11 @@ export async function createFeedPostResponse(req, d) {
   if (write.error) return write.error; const id = write.data?.post_id; if (!UUID.test(id ?? '')) return failure(500, 'INTERNAL_ERROR', d.requestId);
   const post = await projectOne(auth, id, d, 500); return post.error ?? { status: 201, headers: baseHeaders(d.requestId), body: post.data };
 }
-async function publishWithImages(auth, id, d) {
+async function publishWithImages(auth, id, d, { visibility, share_item_images, ...changes }) {
   const internal = createInternalClient(d); if (internal.error) return internal;
-  const plan = await auth.client.rpc('prepare_my_feed_images', { p_post_id: id });
+  const plan = Object.keys(changes).length
+    ? await auth.client.rpc('edit_and_prepare_my_feed_images', { p_post_id: id, p_changes: changes })
+    : await auth.client.rpc('prepare_my_feed_images', { p_post_id: id });
   if (plan.error || plan.data?.published === true) return plan;
   const { batch, items } = plan.data ?? {};
   if (!UUID.test(batch ?? '') || !Array.isArray(items) || !items.length || items.length > MAX_LINKED_ITEMS ||
@@ -240,7 +242,7 @@ async function publishWithImages(auth, id, d) {
 export async function updateFeedPostResponse(req, d) {
   const id = pathId(req, 'postId'); if (!id) return validation(d.requestId); const parsed = postBody(req, d.requestId, true); if (parsed.error) return parsed.error;
   const auth = await authenticatedUser(req, d); if (auth.error) return auth.error; const b = parsed.data;
-  const write = b.share_item_images ? await publishWithImages(auth, id, d) : await auth.client.rpc('update_my_feed_post', { p_post_id: id, p_has_caption: Object.hasOwn(b, 'caption'), p_caption: b.caption ?? null,
+  const write = b.share_item_images ? await publishWithImages(auth, id, d, b) : await auth.client.rpc('update_my_feed_post', { p_post_id: id, p_has_caption: Object.hasOwn(b, 'caption'), p_caption: b.caption ?? null,
     p_has_aesthetic_id: Object.hasOwn(b, 'aesthetic_id'), p_aesthetic_id: b.aesthetic_id ?? null,
     p_has_weather_tag: Object.hasOwn(b, 'weather_tag'), p_weather_tag: b.weather_tag ?? null,
     p_has_visibility: Object.hasOwn(b, 'visibility'), p_visibility: b.visibility ?? null,

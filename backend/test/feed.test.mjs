@@ -253,14 +253,18 @@ for (const ext of ['png', 'jpg']) {
     const source = userId + '/' + garmentId + '/cutouts/item-0.' + ext;
     const destination = userId + '/' + postId + '/items/' + linkId + '/' + mediaId + '.' + ext;
     const post = { ...rawPost, author: { ...rawPost.author, id: userId }, linked_items: [{ ...rawPost.linked_items[0], image_key: destination }] };
-    const opts = { method: 'PATCH', query: { postId }, body: { visibility: 'public', share_item_images: true } };
+    const changes = ext === 'jpg' ? { garment_ids: [garmentId], caption: '최종 내용', aesthetic_id: aestheticId, weather_tag: 'rain' } : {};
+    const opts = { method: 'PATCH', query: { postId }, body: { ...changes, visibility: 'public', share_item_images: true } };
     for (const available of [true, false]) {
       let published;
       const result = await invoke(feedItem, async (url, options) => {
         if (auth(url)) return auth(url);
         const body = JSON.parse(options.body);
         const path = new URL(url).pathname;
-        if (path.endsWith('/prepare_my_feed_images')) return response(200, { batch: mediaId, items: [{ id: linkId, source, destination }] });
+        if (path.endsWith(ext === 'jpg' ? '/edit_and_prepare_my_feed_images' : '/prepare_my_feed_images')) {
+          assert.deepEqual(body, ext === 'jpg' ? { p_post_id: postId, p_changes: changes } : { p_post_id: postId });
+          return response(200, { batch: mediaId, items: [{ id: linkId, source, destination }] });
+        }
         if (path.endsWith('/object/copy')) {
           assert.equal(body.sourceKey, source); assert.equal(body.destinationBucket, 'feed-private');
           assert.equal(body.destinationKey, destination);
@@ -276,7 +280,7 @@ for (const ext of ['png', 'jpg']) {
       assert.equal(JSON.stringify(result.body).includes(source), false);
       if (available) assert.ok(result.body.linked_items[0].image.url.includes(destination));
     }
-    for (const body of [{ visibility: 'private', share_item_images: true }, { ...opts.body, garment_ids: [garmentId] }]) {
+    for (const body of [{ visibility: 'private', share_item_images: true }, { ...opts.body, garment_ids: [] }, { ...opts.body, share_item_images: false }]) {
       assert.equal((await invoke(feedItem, async () => assert.fail('network'), { ...opts, body })).statusCode, 422);
     }
   });

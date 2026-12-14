@@ -116,3 +116,34 @@ test('saved outfit create forwards atomic folder/mimic source; private or delete
  const r=await invoke(savedOutfits,request,opts);assert.equal(r.statusCode,201);assert.deepEqual(r.body.source,{type:'mimic',post_id:null});assert.deepEqual(args.p_folder_ids,[folderId]);assert.equal(args.p_source_mimic_job_id,jobId);
  for(const extra of [{folder_ids:[folderId,folderId]},{source_recommendation_id:id(10)}])assert.equal((await invoke(savedOutfits,()=>assert.fail('network'),{...opts,body:{...opts.body,...extra}})).statusCode,422);
 });
+
+test('코디 표지는 순서대로 한 번에 서명하고 첫 번째 유효한 사진을 기존 표지로 쓴다', async () => {
+ const items = [0,1,2].map(position => ({garment_id:id(30+position), position,
+  key:userId+'/'+id(40+position)+'/cutouts/item-0.png', category:['top','bottom','shoes'][position]}));
+ let signs = 0;
+ const request = async (url,opts) => {
+  if(auth(url))return auth(url);
+  const path = new URL(url).pathname;
+  if(path.endsWith('/outfit_folders'))return response([folderRow]);
+  if(path.endsWith('/get_my_folder_count'))return response(1);
+  if(path.endsWith('/get_my_folder_cover'))return response({source:'auto',bucket:'closet-private',key:items[0].key,items});
+  if(path.endsWith('/sign/closet-private')) {
+   signs++;
+   assert.deepEqual(JSON.parse(opts.body).paths,items.map(i=>i.key));
+   return response(items.slice(1).reverse().map(({key})=>({path:key,signedURL:'/object/sign/closet-private/'+key+'?token=test'})));
+  }
+  assert.fail(path);
+ };
+ const result=await invoke(folders,request);
+ assert.equal(result.statusCode,200);
+ const {cover}=result.body.items[0];
+ assert.deepEqual(cover.items.map(i=>i.position),[1,2]);
+ assert.equal(cover.items[0].category,'bottom');
+ assert.equal(cover.items[0].garment_id,items[1].garment_id);
+ assert.equal(cover.url,cover.items[0].image.url);
+ assert.equal(cover.expires_at,cover.items[0].image.expires_at);
+ assert.ok(cover.items.every(i=>!('key' in i)));
+ items[2].key='foreign/other.jpg';
+ assert.equal((await invoke(folder,request,{query:{folderId}})).statusCode,500);
+ assert.equal(signs,1);
+});
