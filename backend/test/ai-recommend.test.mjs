@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHandler as createRecommendation } from '../api/v1/recommendations/index.js';
+import { createHandler as getRecommendation } from '../api/v1/recommendations/[recommendationId]/index.js';
 import { aiServerUrl, styleSelection, validateRecommendResult, wardrobeItem, weatherInput } from '../lib/ai-recommend.js';
 import { combinations, missingCategories } from '../lib/recommendations.js';
 
@@ -35,26 +36,44 @@ const weatherRow = { id: snapshotId, source: 'kma_short_term', issued_at: '2026-
 function response(status, body) {
   return { status, headers: { get: () => null }, async json() { return body; }, async text() { return typeof body === 'string' ? body : JSON.stringify(body); } };
 }
-function scenario({ env = aiEnv, ai, preferences, aesthetics, requestedCount = 3, aiTimeoutMs, feedbackStatus = 200 } = {}) {
-  const captured = { aiCalls: [], logs: [] };
+function scenario({ env = aiEnv, ai, preferences, aesthetics, requestedCount = 3, aiTimeoutMs, feedbackStatus = 200,
+  closet = garments, failCategory } = {}) {
+  const captured = { aiCalls: [], logs: [], queries: [] };
   const request = async (url, options) => {
     const value = String(url);
     if (value.startsWith('https://ai.example.test/')) { captured.aiCalls.push({ url: value, options, body: JSON.parse(options.body) }); return ai(options); }
     if (value.includes('/auth/v1/user')) return response(200, { id: userId });
     if (value.includes('/rpc/begin_my_recommendation')) { captured.begin = JSON.parse(options.body); return response(200, { request_id: recommendationId,
-      replayed: false, in_progress: false, reservation_token: reservationToken, lease_expires_at: '2026-10-01T03:07:00.000Z' }); }
+      replayed: Boolean(captured.store), in_progress: false, reservation_token: reservationToken, lease_expires_at: '2026-10-01T03:07:00.000Z' }); }
     if (value.includes('/rpc/find_weather_snapshot') || value.includes('/rpc/get_weather_snapshot')) return response(200, weatherRow);
-    if (value.includes('/rest/v1/garments')) return response(200, garments);
+    if (value.includes('/rest/v1/garments')) {
+      const query = new URL(url).searchParams;
+      captured.queries.push(query);
+      const category = query.get('category')?.slice(3);
+      if (category && category === failCategory) return response(503, {});
+      const rows = closet.filter(row => (!category || row.category === category) &&
+        (!query.has('user_id') || query.get('user_id') === `eq.${row.user_id ?? userId}`) &&
+        (!query.has('deleted_at') || !row.deleted_at));
+      if (query.get('order') === 'attributes->>subcategory.asc.nullslast,id.asc') {
+        rows.sort((a, b) => Number(!a.attributes?.subcategory) - Number(!b.attributes?.subcategory));
+      }
+      return response(200, rows.slice(0, Number(query.get('limit'))));
+    }
     if (value.includes('/rpc/get_my_recommendation_wear_feedback')) {
-      assert.deepEqual(JSON.parse(options.body).p_garment_ids, garments.map(row => row.id));
-      return response(feedbackStatus, { [topId]: { rating: 4.2, wear_count: 7 }, [dressId]: { rating: null, wear_count: 0 } });
+      captured.feedbackIds = JSON.parse(options.body).p_garment_ids;
+      return response(feedbackStatus, { [topId]: { rating: 4.2, wear_count: 7 }, [bottomId]: { rating: 4, wear_count: 2 },
+        [dressId]: { rating: null, wear_count: 0 } });
     }
     if (value.includes('/rest/v1/user_aesthetic_preferences')) return response(200, preferences ?? [
       { aesthetic_id: mainAesthetic, weight: 0.5, role: 'main' }, { aesthetic_id: subAesthetic, weight: 0.3, role: 'sub' },
       { aesthetic_id: thirdAesthetic, weight: 0.2, role: 'sub' }]);
-    if (value.includes('/rest/v1/garment_aesthetic_scores')) return response(200, [
-      { garment_id: topId, aesthetic_id: mainAesthetic, score: 0.82 }, { garment_id: topId, aesthetic_id: subAesthetic, score: 0.41 },
-      { garment_id: dressId, aesthetic_id: thirdAesthetic, score: 0.7 }]);
+    if (value.includes('/rest/v1/garment_aesthetic_scores')) {
+      captured.scoreQuery = new URL(url).searchParams;
+      return response(200, [
+        { garment_id: topId, aesthetic_id: mainAesthetic, score: 0.82 }, { garment_id: topId, aesthetic_id: subAesthetic, score: 0.41 },
+        { garment_id: bottomId, aesthetic_id: subAesthetic, score: 0.41 }, { garment_id: dressId, aesthetic_id: thirdAesthetic, score: 0.7 }
+      ].filter(row => captured.scoreQuery.get('garment_id')?.includes(row.garment_id)));
+    }
     if (value.includes('/rest/v1/aesthetics')) { captured.aestheticsUrl = value; return response(200, aesthetics ?? [
       { id: mainAesthetic, style_id: 3 }, { id: subAesthetic, style_id: 5 }, { id: thirdAesthetic, style_id: 7 }]); }
     if (value.includes('/rpc/store_recommendation')) { captured.store = JSON.parse(options.body); return response(200, { recommendation_id: recommendationId, replayed: false }); }
@@ -71,11 +90,13 @@ function scenario({ env = aiEnv, ai, preferences, aesthetics, requestedCount = 3
     assert.fail(`unexpected ${value}`);
   };
   const logger = { warn: line => captured.logs.push(JSON.parse(line)) };
-  const invoke = () => { const out = { headers: {} };
+  const invoke = (method = 'POST') => { const out = { headers: {} };
     const req = { method: 'POST', query: {}, body: { location: { lat: 37.45, lon: 127.12 }, requested_count: requestedCount },
       headers: { authorization: 'Bearer header.payload.signature', 'content-type': 'application/json', 'idempotency-key': 'ai-recommend-1' } };
     const res = { setHeader(k, v) { out.headers[k] = v; }, status(v) { out.statusCode = v; return this; }, json(v) { out.body = v; return out; }, end() { return out; } };
-    return createRecommendation({ env, request, logger, aiTimeoutMs, now: () => new Date('2026-10-01T03:05:00.000Z'), createRequestId: () => requestId })(req, res);
+    const handler = method === 'GET' ? getRecommendation : createRecommendation;
+    if (method === 'GET') Object.assign(req, { method, query: { recommendationId }, body: undefined });
+    return handler({ env, request, logger, aiTimeoutMs, now: () => new Date('2026-10-01T03:05:00.000Z'), createRequestId: () => requestId })(req, res);
   };
   return { captured, invoke };
 }
@@ -99,6 +120,7 @@ test('AI success: request is built from wardrobe, weather and styles; result is 
   assert.equal(result.statusCode, 201);
   assert.equal(captured.aiCalls.length, 1);
   const call = captured.aiCalls[0];
+  assert.deepEqual(captured.feedbackIds, garments.map(row => row.id));
   assert.equal(call.url, 'https://ai.example.test/v1/recommend');
   assert.equal(call.options.headers['X-AI-Server-Secret'], secret);
   assert.equal(call.options.method, 'POST');
@@ -144,6 +166,7 @@ for (const [name, options, cause] of [
     assert.equal(result.statusCode, 201);
     assert.equal(captured.store.p_engine_version, 'deterministic-g10-v1:ai-fallback');
     assert.equal(captured.store.p_rules_version, `weather-category-aesthetic-g10-v1;ai=${cause}`);
+    assert.ok(result.body.shortfall_reasons.includes(`ai_fallback:${cause}`));
     assert.ok(captured.store.p_outfits.length >= 1, 'local engine still recommends');
     assert.ok(captured.store.p_outfits.every(outfit => !outfit.reason_facts.includes('engine:ai')));
     assert.deepEqual(captured.logs, [{ event: 'ai_recommend_fallback', cause, request_id: requestId }]);
@@ -160,8 +183,88 @@ test('AI env missing: no AI call, no engine override, existing deterministic beh
     assert.equal(captured.aiCalls.length, 0); assert.equal(captured.aestheticsUrl, undefined);
     assert.equal(Object.hasOwn(captured.store, 'p_engine_version'), false);
     assert.equal(Object.hasOwn(captured.store, 'p_rules_version'), false);
+    assert.ok(!result.body.shortfall_reasons.some(reason => reason.startsWith('ai_fallback:')));
     assert.equal(captured.logs.length, 0);
   }
+});
+
+for (const [reason, ai] of [
+  ['ai_fallback:http_422', () => response(422, { detail: '내부 오류 본문' })],
+  ['cold_rules_relaxed', () => response(200, { sets: [{ item_ids: [topId, bottomId], score: 0.55 }],
+    reasons: ['cold_rules_relaxed', 'cold_rules_relaxed', 'unknown', 'constructor'] })]
+]) {
+  test(`생성·재시도·재조회에서 ${reason} 사유를 한 번만 전달한다`, async () => {
+    const { captured, invoke } = scenario({ requestedCount: 1, ai });
+    for (const method of ['POST', 'POST', 'GET']) {
+      const result = await invoke(method);
+      assert.equal(result.statusCode, method === 'GET' ? 200 : 201);
+      assert.deepEqual(result.body.shortfall_reasons, [reason]);
+      assert.deepEqual(result.body.missing_categories, []);
+      assert.equal(result.body.status, 'ready');
+      assert.ok(!JSON.stringify(result.body).includes('내부 오류 본문'));
+    }
+    assert.equal(captured.aiCalls.length, 1);
+    assert.deepEqual(captured.store.p_shortfall_reasons, [reason]);
+  });
+}
+
+function tops(n) {
+  return Array.from({ length: n }, (_, i) => ({ category: 'top', attributes: { subcategory: 'knit' },
+    id: `11111111-1111-4111-8111-${String(i).padStart(12, '0')}` }));
+}
+
+for (const count of [100, 101]) {
+  test(`옷 ${count}벌 중 마지막 하의를 추천하고 후보는 100벌로 제한한다`, async () => {
+    const closet = [...tops(count - 1), garments[1]];
+    const { captured, invoke } = scenario({ closet, ai: () => response(200, {
+      sets: [{ item_ids: [closet[0].id, bottomId], score: 0.8 }]
+    }) });
+    const { body } = await invoke();
+    assert.equal(body.engine_version, 'ai-server-recommend-v1');
+    assert.ok(!body.missing_categories.includes('bottom'));
+    assert.equal(new Set(captured.feedbackIds).size, 100);
+    assert.equal(captured.feedbackIds.length, 100);
+    assert.equal(captured.queries.length === 1, count === 100);
+    assert.deepEqual(captured.aiCalls[0].body.wardrobe.map(item => item.item_id), captured.feedbackIds);
+  });
+}
+
+test('첫 101벌 뒤의 부위와 분류가 있는 옷을 확보하고 AI와 대체 추천에 같은 후보를 쓴다', async () => {
+  const closet = [...tops(101).map(row => ({ ...row, attributes: null })),
+    { ...garments[1], id: requestId, user_id: recommendationId }, { ...garments[1], id: snapshotId, deleted_at: '2026-10-01' },
+    ...garments];
+  const { captured, invoke } = scenario({ closet, ai: () => response(422, {}) });
+  const result = await invoke();
+  assert.equal(result.statusCode, 201);
+  assert.equal(captured.queries.length, 9);
+  for (const q of captured.queries) {
+    assert.equal(q.get('user_id'), `eq.${userId}`);
+    assert.equal(q.get('deleted_at'), 'is.null');
+    assert.equal(q.get('limit'), q.has('category') ? '1' : '101');
+  }
+  const wardrobe = captured.aiCalls[0].body.wardrobe;
+  const ids = wardrobe.map(item => item.item_id);
+  assert.equal(ids.length, 100);
+  assert.equal(new Set(ids).size, 100);
+  assert.ok(garments.every(g => ids.includes(g.id)));
+  assert.ok(!ids.includes(requestId) && !ids.includes(snapshotId));
+  assert.deepEqual(captured.feedbackIds, ids);
+  assert.equal(captured.scoreQuery.get('garment_id'), `in.(${ids.join(',')})`);
+  assert.equal(captured.scoreQuery.get('user_id'), `eq.${userId}`);
+  assert.equal(wardrobe.find(item => item.item_id === topId).wear_count, 7);
+  assert.equal(wardrobe.find(item => item.item_id === bottomId).wear_count, 2);
+  assert.equal(wardrobe.find(item => item.item_id === bottomId).style_scores[0].score, 0.41);
+  assert.deepEqual(result.body.missing_categories, []);
+  assert.ok(result.body.outfits.some(o => o.garment_ids.includes(bottomId)));
+  assert.ok(result.body.outfits.every(o => o.garment_ids.every(id => ids.includes(id))));
+});
+
+test('부위 조회가 실패하면 옷이 없다고 저장하지 않는다', async () => {
+  const { captured, invoke } = scenario({ closet: tops(101), failCategory: 'bottom' });
+  const result = await invoke();
+  assert.equal(result.statusCode, 503);
+  assert.equal(captured.store, undefined);
+  assert.equal(captured.aiCalls.length, 0);
 });
 
 test('response validation is strict about sets, ids, duplicates and optional fields', () => {

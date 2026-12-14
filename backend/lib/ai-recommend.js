@@ -16,6 +16,7 @@ const SLOT_NAME = /^[a-z][a-z0-9_]{0,39}$/;
 const REASON_CODES = Object.freeze({
   diversity_relaxed: 'diversity_relaxed',
   weather_unavailable: 'weather_unavailable',
+  cold_rules_relaxed: 'cold_rules_relaxed',
   skipped_unknown_subcategory: 'garments_skipped_unknown_subcategory',
   off_shoulder_outer_for_warmth: 'off_shoulder_outer_for_warmth'
 });
@@ -136,7 +137,7 @@ export function validateRecommendResult(value, wardrobeIds, requestedCount) {
 }
 
 export function mapAiReasons(reasons) {
-  return [...new Set(reasons.map(reason => REASON_CODES[reason]).filter(Boolean))];
+  return [...new Set(reasons.filter(reason => Object.hasOwn(REASON_CODES, reason)).map(reason => REASON_CODES[reason]))];
 }
 
 function cleanup(timer) { clearTimeout(timer); }

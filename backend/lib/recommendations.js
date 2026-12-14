@@ -4,6 +4,7 @@ import { hasOnlyKeys, readJsonObject } from './json-body.js';
 import { authenticatedUser } from './profile.js';
 import { createInternalClient } from './supabase-internal.js';
 import { weatherSummary } from './outfits.js';
+import { GARMENT_CATEGORIES, SUBCATEGORIES } from './taxonomy.js';
 import { currentWeatherSlot, regionCoordinates, resolveWeather, skyValue, weatherGrid } from './weather.js';
 import { AI_ENGINE_VERSION, AI_RULES_VERSION, AI_TIMEOUT_MS, aiServerUrl, buildRecommendRequest, mapAiReasons, outfitsFromAi,
   requestAiRecommendation, styleSelection, wardrobeItem } from './ai-recommend.js';
@@ -16,6 +17,7 @@ const CREATE_KEYS = new Set(['location', 'tpo', 'requested_count', 'aesthetic_id
 const LOCATION_KEYS = new Set(['lat', 'lon']);
 // 2026-10-10 결정(PM 협의): 옷장 충분 = 카테고리 무관 2벌 이상. 미만이면 추천 없이 사유만 돌려준다.
 const MIN_GARMENTS = 2;
+const CANDIDATE_LIMIT = 100;
 // 부족 부위 안내 대상. 아우터는 추운 날(cold 구간)에만 부족으로 본다.
 const CORE_CATEGORIES = ['top', 'bottom', 'shoes'];
 const MISSING_PREFIX = 'missing_category:';
@@ -51,6 +53,46 @@ function createInput(req, requestId) {
   return { data: { location, requested_count: count, tpo: null, aesthetic_id: value.aesthetic_id ? value.aesthetic_id.toLowerCase() : null } };
 }
 function stableHash(value) { return createHash('sha256').update(JSON.stringify(value)).digest('hex'); }
+
+// 큰 옷장에서도 보유한 부위별로 최소 한 벌을 확보한다. AI와 대체 추천은 같은 후보를 쓴다.
+async function recommendationGarments(auth, requestId) {
+  async function load(category) {
+    const filters = [['select', 'id,category,attributes'], ['user_id', `eq.${auth.user.id}`], ['deleted_at', 'is.null']];
+    if (category) filters.push(['category', `eq.${category}`]);
+    filters.push(['order', category ? 'attributes->>subcategory.asc.nullslast,id.asc' : 'id.asc'],
+      ['limit', category ? '1' : String(CANDIDATE_LIMIT + 1)]);
+    const result = await auth.client.select('garments', filters);
+    if (result.error) return result;
+    if (!Array.isArray(result.data) || result.data.some(row => !UUID.test(row?.id) || !GARMENT_CATEGORIES.includes(row.category) ||
+        (category && row.category !== category) || (row.attributes != null && (typeof row.attributes !== 'object' || Array.isArray(row.attributes))))) {
+      return { error: failure(500, 'INTERNAL_ERROR', requestId) };
+    }
+    return result;
+  }
+  const first = await load();
+  if (first.error || first.data.length <= CANDIDATE_LIMIT) return first;
+
+  // 상의·하의·원피스·아우터는 AI가 세부 분류 없는 옷을 제외하므로 분류가 있는 옷을 먼저 확보한다.
+  const needsSubcategory = new Set(['top', 'bottom', 'dress', 'outerwear']);
+  const representatives = new Map();
+  for (const row of first.data) {
+    if (needsSubcategory.has(row.category) && !SUBCATEGORIES[row.category].includes(row.attributes?.subcategory)) continue;
+    if (!representatives.has(row.category)) representatives.set(row.category, row);
+  }
+  const missing = GARMENT_CATEGORIES.filter(category => !representatives.has(category));
+  const extra = await Promise.all(missing.map(load));
+  for (const result of extra) {
+    if (result.error) return result;
+    const row = result.data[0];
+    if (row) representatives.set(row.category, row);
+  }
+  const selected = new Map([...representatives.values()].map(row => [row.id, row]));
+  for (const row of first.data) {
+    if (selected.size === CANDIDATE_LIMIT) break;
+    if (!selected.has(row.id)) selected.set(row.id, row);
+  }
+  return { data: [...selected.values()].sort((a, b) => a.id.localeCompare(b.id)) };
+}
 
 function groupByCategory(rows) {
   const by = new Map(); for (const row of rows) { if (!by.has(row.category)) by.set(row.category, []); by.get(row.category).push(row.id); }
@@ -248,15 +290,12 @@ export async function createRecommendation(req, dependencies) {
   const weatherResult = await resolveWeather(input.data.location.lat, input.data.location.lon, { ...dependencies,
     request: dependencies.request ?? fetch, now: () => now, env: dependencies.env, requestId: dependencies.requestId });
   if (weatherResult.error) return weatherResult.error;
-  const garmentsResult = await auth.client.select('garments', [['select', 'id,category,attributes'], ['user_id', `eq.${auth.user.id}`],
-    ['deleted_at', 'is.null'], ['order', 'id.asc'], ['limit', '100']]);
+  const garmentsResult = await recommendationGarments(auth, dependencies.requestId);
   if (garmentsResult.error) return garmentsResult.error;
-  if (!Array.isArray(garmentsResult.data) || garmentsResult.data.some(row => !UUID.test(row.id) || typeof row.category !== 'string' ||
-      (row.attributes !== undefined && row.attributes !== null && (typeof row.attributes !== 'object' || Array.isArray(row.attributes))))) {
-    return failure(500, 'INTERNAL_ERROR', dependencies.requestId);
-  }
-  const scoresResult = await auth.client.select('garment_aesthetic_scores', [['select', 'garment_id,aesthetic_id,score'],
-    ['user_id', `eq.${auth.user.id}`], ['order', 'garment_id.asc,aesthetic_id.asc']]);
+  const candidateIds = garmentsResult.data.map(row => row.id);
+  const scoresResult = !candidateIds.length ? { data: [] } : await auth.client.select('garment_aesthetic_scores', [
+    ['select', 'garment_id,aesthetic_id,score'], ['user_id', `eq.${auth.user.id}`],
+    ['garment_id', `in.(${candidateIds.join(',')})`], ['order', 'garment_id.asc,aesthetic_id.asc']]);
   if (scoresResult.error) return scoresResult.error;
   if (!Array.isArray(scoresResult.data)) return failure(500, 'INTERNAL_ERROR', dependencies.requestId);
   const weights = aestheticWeights(preferences, selectedAestheticId);
@@ -279,7 +318,10 @@ export async function createRecommendation(req, dependencies) {
     .map(outfit => (selectedAestheticId ? { ...outfit, reason_facts: [...outfit.reason_facts, `selected_aesthetic:${selectedAestheticId}`] } : outfit));
   const missing = missingCategories(garmentsResult.data, weatherResult.data);
   if (ai?.data?.reasons.includes('no_outer_for_cold') && !missing.includes('outerwear')) missing.push('outerwear');
-  const shortfall = [...new Set([...shortfallReasons(outfits.length, input.data.requested_count, missing), ...(ai?.data ? mapAiReasons(ai.data.reasons) : [])])];
+  // 저장한 사유를 생성·재시도·재조회에서 그대로 돌려준다. 422의 상세 원인은 추측하지 않는다.
+  const shortfall = shortfallReasons(outfits.length, input.data.requested_count, missing);
+  if (ai?.fallback) shortfall.push(`ai_fallback:${ai.fallback}`);
+  if (ai?.data) shortfall.push(...mapAiReasons(ai.data.reasons));
   const engine = !ai ? {} : ai.data ? { p_engine_version: AI_ENGINE_VERSION, p_rules_version: AI_RULES_VERSION }
     : { p_engine_version: `${ENGINE_VERSION}:ai-fallback`, p_rules_version: `${RULES_VERSION};ai=${ai.fallback}` };
   const storedOutfits = outfits.map((outfit, index) => ({ rank: index + 1, scores: outfit.scores,
