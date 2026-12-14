@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHandler as createJobHandler } from '../api/v1/garment-batches/[batchId]/analysis-jobs.js';
 import { createHandler as retryJobHandler } from '../api/v1/analysis-jobs/[jobId]/retry.js';
 import { createHandler as getJobHandler } from '../api/v1/analysis-jobs/[jobId].js';
-import { analyzeDispatchConfig, callbackUrl, callbackV1Secret, dispatchAnalysisJob } from '../lib/analysis-dispatch.js';
+import { analyzeDispatchConfig, callbackUrl, callbackV1Secret, dispatchAnalysisJob, ANALYZE_TIMEOUT_MS } from '../lib/analysis-dispatch.js';
 
 const requestId = '11111111-1111-4111-8111-111111111111';
 const userId = '22222222-2222-4222-8222-222222222222';
@@ -91,12 +91,17 @@ test('AI v1 dispatch failures end the attempt with a retryable code and still an
   }
 });
 
-test('AI v1 dispatch timeout aborts the request and records WORKER_TIMEOUT', async () => {
+test('AI v1 dispatch timeout aborts the wait but keeps the job running so a late AI result is still accepted', async () => {
   const calls = []; const started = Date.now();
   const result = await dispatchAnalysisJob({ env, request: stub(calls, { ai: 'hang' }), requestId, jobId, timeoutMs: 30 });
   assert.ok(Date.now() - started < 2000);
-  assert.equal(result.job.status, 'failed'); assert.equal(result.job.error_code, 'WORKER_TIMEOUT');
-  assert.equal(JSON.parse(calls.at(-1).options.body).p_error_code, 'WORKER_TIMEOUT');
+  assert.equal(result.job.status, 'running');
+  const finish = JSON.parse(calls.at(-1).options.body);
+  assert.equal(finish.p_accepted, true); assert.equal(finish.p_error_code ?? null, null);
+});
+
+test('AI v1 dispatch waits long enough for a Modal cold start', () => {
+  assert.ok(ANALYZE_TIMEOUT_MS >= 20000);
 });
 
 test('without the full AI v1 configuration create keeps the old queued behaviour and calls nothing extra', async () => {

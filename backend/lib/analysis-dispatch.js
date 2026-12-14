@@ -5,7 +5,8 @@
 import { aiServerEndpoint } from './ai-recommend.js';
 import { createInternalClient } from './supabase-internal.js';
 
-export const ANALYZE_TIMEOUT_MS = 5000;
+// Modal이 쉬고 있다가 켜지면 접수 응답까지 5초를 넘길 수 있다(2026-12-14 운영 기록: 5초 초과로 실패 후 결과 409).
+export const ANALYZE_TIMEOUT_MS = 20000;
 export const DISPATCH_LEASE_SECONDS = 900; // AI가 CPU에서 모델을 처음 불러오면 1~2분 걸린다(AI 02-specs §8).
 export const SOURCE_URL_SECONDS = 900;
 export const CALLBACK_PATH = '/api/internal/ai/analysis-result';
@@ -81,7 +82,9 @@ export async function dispatchAnalysisJob({ env, request = fetch, requestId, job
   // category(사용자가 직접 고른 대분류)는 보내지 않는다. 지금 배치에는 그 입력이 없다.
   const failed = await postAnalyze({ config, request, aiJobId, timeoutMs,
     body: { job_id: aiJobId, image_url: source.data.url, callback_url: config.callbackUrl, items: targets } });
-  if (failed) return finish(client, aiJobId, failed, begun.data.job);
+  // 시간 초과는 AI가 요청을 받지 못했다는 뜻이 아니다. 받았다면 결과를 보내므로 실패로 바꾸지 않고 running으로 둔다.
+  // 받지 못했다면 임대(DISPATCH_LEASE_SECONDS)가 끝난 뒤 작업 조회 때 expireStaleDispatch가 WORKER_TIMEOUT으로 바꾼다.
+  if (failed && failed !== 'WORKER_TIMEOUT') return finish(client, aiJobId, failed, begun.data.job);
   const accepted = await client.finishAnalysisAiDispatch(aiJobId, true);
   return { job: accepted.data?.job ?? begun.data.job };
 }
