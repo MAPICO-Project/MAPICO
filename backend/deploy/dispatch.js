@@ -1,6 +1,9 @@
 import { readdirSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { failure } from '../lib/errors.js';
+import { installFetchTiming, measure } from '../lib/timing.js';
+
+installFetchTiming();
 
 // The bundle contains the same file-based handlers used by the local server.
 const apiRoot = new URL('../api/', import.meta.url);
@@ -53,6 +56,11 @@ export default async function dispatch(req, res) {
     if (pattern.startsWith('[')) query[pattern.slice(1, -1)] = parts[i];
   });
   req.query = query;
+  // 경로 형태(ID 제외)로 처리 시간과 바깥 호출 시간을 남긴다(lib/timing.js).
+  return measure(route.parts.join('/'), res, () => run(route, req, res));
+}
+
+async function run(route, req, res) {
   const handler = await import(route.file);
   // Callbacks authenticate the original byte stream, including whitespace.
   if (handler.config?.api?.bodyParser !== false) {

@@ -1,0 +1,23 @@
+# 백엔드(mafico-service)가 쉬다가 첫 요청을 느리게 받는 콜드 스타트를 줄인다(2026-12-14).
+# 모든 API는 함수 하나(backend/deploy/dispatch.js)로 들어가므로 /api/health 한 번이 전체를 깨운다.
+# GitHub의 예약 실행은 5분이 최소 간격이고 몇 분 늦을 수 있다. 콜드 스타트 비율은 로그의 request_timing.cold로 확인한다.
+# AI 서버(Modal)는 깨우지 않는다. Modal 비용은 AI 팀 계정에서 나가므로 AI 팀과 정한다.
+name: 백엔드 깨우기
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: /api/health 호출
+        run: |
+          for url in https://mafico-service.vercel.app/api/health https://mafico-demo.vercel.app/api/v1/me; do
+            curl -s -o /dev/null --max-time 20 -w "$url %{http_code} %{time_total}s\n" "$url" || true
+          done
