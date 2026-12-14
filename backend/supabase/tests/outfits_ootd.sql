@@ -140,8 +140,9 @@ insert into public.feed_posts(id,user_id,source_ootd_id,caption,visibility)
 set local role authenticated;
 select set_config('request.jwt.claim.sub','76000000-0000-4000-8000-000000000001',true);
 do $$ begin
- begin perform public.update_my_ootd(current_setting('test.g6_accepted_ootd')::uuid,1,false,null,false,null,false,null,false,null,false,null,true,'changed',false,null,false,null);
-  raise exception 'FAIL accepted replay target update'; exception when raise_exception then if sqlerrm<>'accepted_ootd_immutable' then raise; end if; end;
+ perform public.update_my_ootd(current_setting('test.g6_accepted_ootd')::uuid,1,false,null,false,null,false,null,false,null,false,null,true,'changed',false,null,false,null);
+ assert exists(select from public.ootd_entries where id=current_setting('test.g6_accepted_ootd')::uuid
+  and note='changed' and version=2);
  begin perform public.delete_my_ootd(current_setting('test.g6_accepted_ootd')::uuid,'ootd-delete-accepted');
   raise exception 'FAIL accepted replay target delete'; exception when raise_exception then if sqlerrm<>'accepted_ootd_immutable' then raise; end if; end;
  begin perform public.delete_my_ootd(current_setting('test.g6_blocked_ootd')::uuid,'ootd-delete-blocked');

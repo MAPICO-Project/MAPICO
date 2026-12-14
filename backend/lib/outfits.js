@@ -201,7 +201,7 @@ export async function readSaved(client, userId, filters, requestId) {
   const result = await client.select('saved_outfits', [['select', SAVED_SELECT], ['user_id', `eq.${userId}`], ...filters]);
   return result.error ? result : projectSaved(client, userId, result.data, requestId);
 }
-async function readOotd(client, userId, filters, d) {
+export async function readOotd(client, userId, filters, d) {
   const result = await client.select('ootd_entries', [['select', OOTD_SELECT], ['user_id', `eq.${userId}`], ...filters]);
   return result.error ? result : projectOotd(client, userId, result.data, d);
 }

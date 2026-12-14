@@ -3,7 +3,7 @@ import { baseHeaders, failure } from './errors.js';
 import { hasOnlyKeys, readJsonObject } from './json-body.js';
 import { authenticatedUser } from './profile.js';
 import { createInternalClient } from './supabase-internal.js';
-import { weatherSummary } from './outfits.js';
+import { readOotd } from './outfits.js';
 import { GARMENT_CATEGORIES, SUBCATEGORIES } from './taxonomy.js';
 import { currentWeatherSlot, regionCoordinates, resolveWeather, skyValue, weatherGrid } from './weather.js';
 import { AI_ENGINE_VERSION, AI_RULES_VERSION, AI_TIMEOUT_MS, aiServerUrl, buildRecommendRequest, mapAiReasons, outfitsFromAi,
@@ -346,15 +346,6 @@ export async function getRecommendation(req, dependencies) {
   return result.error ? result.error : { status: 200, headers: baseHeaders(dependencies.requestId), body: result.data };
 }
 
-function validOotd(value) {
-  if (!value || !UUID.test(value.id) || !validDate(value.worn_on) || !Array.isArray(value.garment_ids) || value.garment_ids.length < 1 ||
-      value.garment_ids.length > 10 || value.garment_ids.some(id => !UUID.test(id)) || !(value.weather_tag === null || ['hot', 'rain', 'cloudy', 'clear', 'cold', 'humid', 'snow'].includes(value.weather_tag)) ||
-      !(value.aesthetic_id === null || UUID.test(value.aesthetic_id ?? '')) || value.wear_status !== 'worn' || value.visibility !== 'private' ||
-      !Array.isArray(value.item_snapshot) || value.item_snapshot.length !== value.garment_ids.length || !Number.isInteger(value.version)) return null;
-  return { worn_on: value.worn_on, garment_ids: value.garment_ids, saved_outfit_id: null, outfit_id: value.outfit_id,
-    wear_status: 'worn', note: null, rating: null, weather_tag: value.weather_tag, aesthetic_id: value.aesthetic_id, weather_snapshot_id: value.weather_snapshot_id, id: value.id,
-    version: value.version, created_at: value.created_at, visibility: 'private', item_snapshot: value.item_snapshot };
-}
 export async function acceptRecommendation(req, dependencies) {
   const recommendationId = pathId(req, 'recommendationId'); const key = idempotencyKey(req);
   const parsed = readJsonObject(req); if (parsed.error) return failure(400, parsed.error, dependencies.requestId);
@@ -366,21 +357,11 @@ export async function acceptRecommendation(req, dependencies) {
     p_outfit_id: parsed.data.outfit_id.toLowerCase(), p_worn_on: parsed.data.worn_on, p_idempotency_key: key });
   if (result.error) return result.error;
   const ootdId = result.data?.ootd_id; if (!UUID.test(ootdId)) return failure(500, 'INTERNAL_ERROR', dependencies.requestId);
-  const read = await auth.client.select('ootd_entries', [['select',
-    'id,worn_on,outfit_id,saved_outfit_id,wear_status,note,rating,weather_snapshot_id,version,created_at,visibility,item_snapshot,weather_tag,aesthetic_id'],
-    ['user_id', `eq.${auth.user.id}`], ['id', `eq.${ootdId}`]]);
-  if (read.error) return read.error;
-  if (!Array.isArray(read.data) || read.data.length !== 1) return failure(500, 'INTERNAL_ERROR', dependencies.requestId);
-  const row = read.data[0]; const garmentIds = Array.isArray(row.item_snapshot) ? row.item_snapshot.map(item => item.garment_id) : [];
-  const dto = validOotd({ ...row, garment_ids: garmentIds });
-  if (!dto) return failure(500, 'INTERNAL_ERROR', dependencies.requestId);
-  // Same OOTD shape as GET /ootd: no photo on an accepted recommendation, weather summary when a snapshot exists.
-  let weather = null;
-  if (dto.weather_snapshot_id) {
-    const summary = await auth.client.rpc('get_my_ootd_weather', { p_snapshot_ids: [dto.weather_snapshot_id.toLowerCase()] });
-    if (summary.error) return summary.error;
-    if (!Array.isArray(summary.data)) return failure(500, 'INTERNAL_ERROR', dependencies.requestId);
-    weather = weatherSummary(summary.data[0]);
+  const rows = await readOotd(auth.client, auth.user.id, [['id', `eq.${ootdId}`]], dependencies);
+  if (rows.error) return rows.error;
+  const [entry] = rows.data;
+  if (rows.data.length !== 1 || entry.wear_status !== 'worn' || entry.outfit_id !== parsed.data.outfit_id.toLowerCase()) {
+    return failure(500, 'INTERNAL_ERROR', dependencies.requestId);
   }
-  return { status: 201, headers: baseHeaders(dependencies.requestId), body: { ...dto, photo: null, weather } };
+  return { status: 201, headers: baseHeaders(dependencies.requestId), body: entry };
 }

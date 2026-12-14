@@ -1613,7 +1613,7 @@
             "$ref": "#/components/responses/Unavailable"
           }
         },
-        "description": "outfit_id가 이 세트 소속이고 worn_on=세트 target_date인지 확인. 만료/삭제 의류/타인 의류는409. 2026-10-10: 하루 OOTD 여러 건 — 같은 날 다른 outfit을 채택하면 착용(worn) 기록이 한 건 추가된다(날짜 충돌 없음). 같은 날 같은 outfit을 다시 채택하면(다른 키 포함) 기존 기록을 돌려준다.",
+        "description": "outfit_id가 이 세트 소속이고 worn_on=세트 target_date인지 확인. 만료/삭제 의류/타인 의류는409. 2026-10-10: 하루 OOTD 여러 건 — 같은 날 다른 outfit을 채택하면 착용(worn) 기록이 한 건 추가된다(날짜 충돌 없음). 같은 날 같은 outfit을 다시 채택하면 키가 달라도 기록과 착용 횟수를 추가하지 않는다. 상세 조회와 같은 최신 값과 version을 반환한다. 사진이 있으면 photo에 서명 URL을 담는다.",
         "x-implementation-status": "implemented-local"
       }
     },
@@ -1902,7 +1902,7 @@
           }
         },
         "x-implementation-status": "implemented-local",
-        "description": "날짜·구성·메모·평가 수정. 버전 확인. 이미 기록이 있는 날짜로 옮겨도 된다. wear_status는 worn만 보낼 수 있다(이전 planned 기록을 worn으로 바꾸는 용도). 원본 보관 코디나 이미 공유한 post에 자동 반영하지 않음. photo_upload_id만 바꿔도 버전 확인 후 version+1. 추천 수락으로 만든 기록은 기존 규칙대로 수정 불가."
+        "description": "날짜·구성·메모·평가 수정. 버전 확인. 이미 기록이 있는 날짜로 옮겨도 된다. wear_status는 worn만 보낼 수 있다(이전 planned 기록을 worn으로 바꾸는 용도). 원본 보관 코디나 이미 공유한 post에 자동 반영하지 않음. expected_version이 다르면 409 VERSION_CONFLICT를 반환한다. 사진만 수정하거나 여러 필드를 함께 수정해도 version은 한 번만 증가한다. 오늘입기로 수락한 본인 기록은 note, rating, weather_tag, aesthetic_id, photo_upload_id만 수정할 수 있다. 본인의 검증된 착용 사진 업로드 ID를 보내면 사진을 교체한다. null은 사진을 지우고 생략하면 유지한다. 수락 기록의 날짜, 출처, 의류 구성, 날씨 스냅샷, 착용 상태 변경과 기록 삭제는 409 OUTFIT_CONFLICT를 반환한다."
       },
       "delete": {
         "operationId": "deleteOotdEntry",

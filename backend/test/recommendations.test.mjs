@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHandler as createRecommendation } from '../api/v1/recommendations/index.js';
 import { createHandler as getRecommendation } from '../api/v1/recommendations/[recommendationId]/index.js';
+import { createHandler as ootdItem } from '../api/v1/ootd/[ootdId]/index.js';
 import { createHandler as acceptRecommendation } from '../api/v1/recommendations/[recommendationId]/accept.js';
 
 const requestId = '11111111-1111-4111-8111-111111111111'; const userId = '22222222-2222-4222-8222-222222222222';
@@ -68,10 +69,12 @@ test('recommendation accept uses path-bound RPC and returns exact private OOTD',
   const calls = []; const result = await invoke(acceptRecommendation, async (url, options) => { calls.push({ url: String(url), options });
     if (String(url).includes('/auth/v1/user')) return response(200, { id: userId });
     if (String(url).includes('/rpc/accept_my_recommendation')) return response(200, { ootd_id: ootdId, replayed: false });
+    if (String(url).includes('/rest/v1/garments')) return response(200, [{ id: topId, asset_id: topId }, { id: bottomId, asset_id: bottomId }]);
+    if (String(url).includes('/rest/v1/garment_assets')) return response(200, [{ id: topId }, { id: bottomId }]);
     if (String(url).includes('/rpc/get_my_ootd_weather')) return response(200, [{ weather_snapshot_id: snapshotId,
       valid_at: '2026-10-01T03:00:00+00:00', temperature_c: 4, feels_like_c: 1.5, precipitation_type: 'snow', precipitation_probability: 60 }]);
     if (String(url).includes('/rest/v1/ootd_entries')) return response(200, [{ id: ootdId, worn_on: '2026-10-01', saved_outfit_id: null,
-      outfit_id: outfitId, wear_status: 'worn', note: null, rating: null, weather_tag: null, aesthetic_id: null, weather_snapshot_id: snapshotId, version: 1,
+      outfit_id: outfitId, wear_status: 'worn', photo_object_key: null, note: null, rating: null, weather_tag: null, aesthetic_id: null, weather_snapshot_id: snapshotId, version: 1,
       created_at: '2026-10-01T03:06:00.000Z', visibility: 'private', item_snapshot: [
         { garment_id: topId, category: 'top', unavailable: false }, { garment_id: bottomId, category: 'bottom', unavailable: false }] }]);
     assert.fail(`unexpected ${url}`);
@@ -83,6 +86,43 @@ test('recommendation accept uses path-bound RPC and returns exact private OOTD',
   assert.deepEqual(result.body.weather, { weather_code: 'snow', temperature_c: 4, feels_like_c: 1.5, precipitation_type: 'snow',
     precipitation_probability: 60, valid_at: '2026-10-01T03:00:00+00:00' });
   assert.equal(JSON.parse(calls[1].options.body).p_recommendation_id, recommendationId);
+});
+
+test('오늘입기 재수락 응답은 수정한 기록의 상세 조회와 같다', async () => {
+  const path = `${userId}/ootd_photo/${ootdId}.jpg`;
+  const network = async url => {
+    const value = String(url);
+    if (value.includes('/auth/v1/user')) return response(200, { id: userId });
+    if (value.includes('/rpc/accept_my_recommendation')) return response(200, { ootd_id: ootdId, replayed: true });
+    if (value.includes('/rest/v1/ootd_entries')) {
+      const params = new URL(url).searchParams;
+      assert.equal(params.get('user_id'), `eq.${userId}`);
+      assert.ok(params.get('select').split(',').includes('photo_object_key'));
+      return response(200, [{ id: ootdId, worn_on: '2026-10-01', saved_outfit_id: null, outfit_id: outfitId,
+        wear_status: 'worn', note: '출근', rating: 5, weather_tag: 'clear', aesthetic_id: aestheticId, weather_snapshot_id: null,
+        version: 5, created_at: '2026-10-01T03:06:00.000Z', visibility: 'private', photo_object_key: path,
+        item_snapshot: [{ garment_id: topId, category: 'top', unavailable: false }] }]);
+    }
+    if (value.includes('/rest/v1/garments')) return response(200, []);
+    if (value.includes('/storage/v1/object/sign/ootd-private')) {
+      return response(200, [{ path, signedURL: `/storage/v1/object/sign/ootd-private/${path}?token=t` }]);
+    }
+    assert.fail(value);
+  };
+  const result = await invoke(acceptRecommendation, network, { method: 'POST', query: { recommendationId },
+    headers: { 'idempotency-key': 'accept-one' }, body: { outfit_id: outfitId, worn_on: '2026-10-01' } });
+  const detail = await invoke(ootdItem, network, { query: { ootdId } });
+  assert.equal(result.statusCode, 201);
+  assert.equal(detail.statusCode, 200);
+  assert.deepEqual(result.body, detail.body);
+  assert.equal(result.body.note, '출근');
+  assert.equal(result.body.rating, 5);
+  assert.equal(result.body.version, 5);
+  assert.equal(result.body.weather_tag, 'clear');
+  assert.equal(result.body.aesthetic_id, aestheticId);
+  assert.equal(result.body.item_snapshot[0].unavailable, true);
+  assert.equal(result.body.photo.url, `${env.SUPABASE_URL}/storage/v1/object/sign/ootd-private/${path}?token=t`);
+  assert.equal('photo_object_key' in result.body, false);
 });
 
 test('recommendation accept rejects impossible calendar dates before authentication', async () => {

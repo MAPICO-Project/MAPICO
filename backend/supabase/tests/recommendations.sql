@@ -135,9 +135,22 @@ do $$ declare weather jsonb; refreshed_weather jsonb; found_weather jsonb; outfi
 end $$;
 reset role;
 
+insert into public.media_uploads(id,user_id,purpose,bucket_id,object_key,content_type,byte_size,verified_at)
+select upload_id,owner_id,'ootd_photo','ootd-private',owner_id::text||'/ootd_photo/'||upload_id::text||'.jpg',
+ 'image/jpeg',10,case when verified then now() end
+from (values
+ ('74000000-0000-4000-8000-000000000001'::uuid,'74000000-0000-4000-8000-000000000001'::uuid,true),
+ ('74000000-0000-4000-8000-000000000002','74000000-0000-4000-8000-000000000002',true),
+ ('74900000-0000-4000-8000-000000000001','74000000-0000-4000-8000-000000000001',true),
+ ('74900000-0000-4000-8000-000000000002','74000000-0000-4000-8000-000000000001',true),
+ ('74900000-0000-4000-8000-000000000003','74000000-0000-4000-8000-000000000001',false)
+) uploads(upload_id,owner_id,verified);
+
 set local role authenticated;
 select set_config('request.jwt.claim.sub','74000000-0000-4000-8000-000000000001',true);
-do $$ declare recommendation_one uuid; recommendation_two uuid; recommendation_other uuid; outfit_one uuid; outfit_two uuid; accepted jsonb; target date; begin
+do $$ declare recommendation_one uuid; recommendation_two uuid; recommendation_other uuid; outfit_one uuid; outfit_two uuid; accepted jsonb; target date;
+ entry uuid; chip uuid; garment uuid; items jsonb; weather_id uuid;
+begin
  -- 추천 날짜는 사용자 시간대(Asia/Seoul) 기준이다. UTC의 current_date와 다를 수 있어서 추천 요청의 target_date를 쓴다.
  recommendation_one:=(select id from public.recommendation_requests where user_id=auth.uid() and status='ready' order by created_at,id limit 1);
  target:=(select target_date from public.recommendation_requests where id=recommendation_one);
@@ -151,10 +164,61 @@ do $$ declare recommendation_one uuid; recommendation_two uuid; recommendation_o
  perform set_config('test.accepted_recommendation',recommendation_one::text,true);
  perform set_config('test.accepted_outfit',outfit_one::text,true);
  perform set_config('test.accepted_ootd',accepted->>'ootd_id',true);
+ -- 보호 필드를 메모와 함께 보내도 요청 전체를 거부한다.
+ entry:=(accepted->>'ootd_id')::uuid;
+ select item_snapshot,weather_snapshot_id into items,weather_id from public.ootd_entries where id=entry;
+ garment:=(items->0->>'garment_id')::uuid;
+ select id into chip from public.aesthetics where code='minimal' and active;
+ assert chip is not null;
+ for field_no in 1..6 loop
+  begin
+   perform public.update_my_ootd_with_photo(entry,1,field_no=1,target-1,field_no=2,array[garment],
+    field_no=3,null,field_no=4,null,field_no=5,'worn',true,'거부',false,null,field_no=6,null,true,auth.uid());
+   raise exception '보호 필드 수정 성공 %',field_no;
+  exception when sqlstate 'P0001' then assert sqlerrm='accepted_ootd_immutable'; end;
+ end loop;
+ begin
+  perform public.update_my_ootd_with_photo(entry,1,false,null,false,null,false,null,false,null,
+   false,null,true,'거부',false,null,false,null,true,'74000000-0000-4000-8000-000000000002');
+  raise exception '다른 사용자의 사진을 연결했다';
+ exception when no_data_found then assert sqlerrm='media_upload_not_found'; end;
+ begin
+  perform public.update_my_ootd_with_photo(entry,1,false,null,false,null,false,null,false,null,
+   false,null,false,null,false,null,false,null,true,'74900000-0000-4000-8000-000000000003');
+  raise exception '검증 전 사진을 연결했다';
+ exception when sqlstate 'P0001' then assert sqlerrm='media_upload_not_ready'; end;
+ -- 사진 추가, 교체, 삭제는 각각 버전을 한 번만 올린다.
+ perform public.update_my_ootd_with_photo(entry,1,false,null,false,null,false,null,false,null,
+  false,null,false,null,false,null,false,null,true,auth.uid());
+ assert exists(select from public.ootd_entries where id=entry and version=2 and photo_object_key is not null and note is null);
+ begin
+  perform public.update_my_ootd_with_photo(entry,1,false,null,false,null,false,null,false,null,
+   false,null,false,null,false,null,false,null,true,null);
+  raise exception '이전 버전으로 사진을 지웠다';
+ exception when sqlstate 'P0001' then assert sqlerrm='version_conflict'; end;
+ perform public.update_my_ootd_with_photo(entry,2,false,null,false,null,false,null,false,null,
+  false,null,false,null,false,null,false,null,true,'74900000-0000-4000-8000-000000000001');
+ assert exists(select from public.ootd_entries where id=entry and version=3 and photo_object_key like '%/74900000-0000-4000-8000-000000000001.jpg');
+ perform public.update_my_ootd_with_photo(entry,3,false,null,false,null,false,null,false,null,
+  false,null,false,null,false,null,false,null,true,null);
+ assert exists(select from public.ootd_entries where id=entry and version=4 and photo_object_key is null);
+ perform public.update_my_ootd_with_photo(entry,4,false,null,false,null,false,null,false,null,
+  false,null,true,'출근',true,5,false,null,true,'74900000-0000-4000-8000-000000000002',true,'clear',true,chip);
+ begin
+  perform public.update_my_ootd(entry,4,false,null,false,null,false,null,false,null,
+   false,null,true,'이전 버전',false,null,false,null);
+  raise exception '이전 버전으로 메모를 수정했다';
+ exception when sqlstate 'P0001' then assert sqlerrm='version_conflict'; end;
  if accepted->>'replayed'<>'false' or public.accept_my_recommendation(recommendation_one,outfit_one,target,'accept-one')->>'replayed'<>'true'
  then raise exception 'FAIL accept replay'; end if;
  if public.accept_my_recommendation(recommendation_one,outfit_one,target,'accept-one-again')->>'ootd_id'<>accepted->>'ootd_id'
  then raise exception 'FAIL same outfit different key replay'; end if;
+ assert exists(select from public.ootd_entries where id=entry and version=5 and note='출근' and rating=5
+  and weather_tag='clear' and aesthetic_id=chip and photo_object_key like '%/74900000-0000-4000-8000-000000000002.jpg'
+  and worn_on=target and outfit_id=outfit_one and saved_outfit_id is null and wear_status='worn'
+  and item_snapshot=items and weather_snapshot_id=weather_id);
+ assert (select count(*) from public.ootd_entries where worn_on=target and outfit_id=outfit_one)=1;
+ assert public.get_my_recommendation_wear_feedback(array[garment])->(garment::text)='{"wear_count":1,"rating":5}'::jsonb;
  begin perform public.accept_my_recommendation(recommendation_two,outfit_two,target,'accept-one');
   raise exception 'FAIL accept idempotency conflict'; exception when raise_exception then if sqlerrm<>'idempotency_conflict' then raise; end if; end;
  -- 2026-10-10: a different outfit on the same day adds a second record instead of conflicting.
@@ -180,6 +244,11 @@ update public.garments set deleted_at=now() where id='74500000-0000-4000-8000-00
 set local role authenticated;
 select set_config('request.jwt.claim.sub','74000000-0000-4000-8000-000000000002',true);
 do $$ begin
+ begin
+  perform public.update_my_ootd_with_photo(current_setting('test.accepted_ootd')::uuid,5,false,null,false,null,
+   false,null,false,null,false,null,false,null,false,null,false,null,true,null);
+  raise exception '다른 사용자의 사진을 지웠다';
+ exception when no_data_found then assert sqlerrm='ootd_not_found'; end;
  begin perform public.accept_my_recommendation(current_setting('test.other_recommendation')::uuid,
   current_setting('test.other_outfit')::uuid,
   (select target_date from public.recommendation_requests where id=current_setting('test.other_recommendation')::uuid),'accept-inactive');
