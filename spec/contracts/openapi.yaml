@@ -6013,6 +6013,20 @@
           },
           "is_stale": {
             "type": "boolean"
+          },
+          "sky": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "clear",
+              "partly_cloudy",
+              "cloudy",
+              null
+            ],
+            "description": "맑음, 구름 많음, 흐림 순이다. 단기예보가 없거나 이전 자료면 null이다. 비와 눈은 precipitation_type으로 확인한다.",
+            "example": "partly_cloudy"
           }
         }
       },

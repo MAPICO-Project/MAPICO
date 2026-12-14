@@ -4,7 +4,7 @@ import { hasOnlyKeys, readJsonObject } from './json-body.js';
 import { authenticatedUser } from './profile.js';
 import { createInternalClient } from './supabase-internal.js';
 import { weatherSummary } from './outfits.js';
-import { currentWeatherSlot, regionCoordinates, resolveWeather, weatherGrid } from './weather.js';
+import { currentWeatherSlot, regionCoordinates, resolveWeather, skyValue, weatherGrid } from './weather.js';
 import { AI_ENGINE_VERSION, AI_RULES_VERSION, AI_TIMEOUT_MS, aiServerUrl, buildRecommendRequest, mapAiReasons, outfitsFromAi,
   requestAiRecommendation, styleSelection, wardrobeItem } from './ai-recommend.js';
 
@@ -125,7 +125,7 @@ function validWeather(value, forcedStale) {
     fetched_at: value.fetched_at, grid_x: value.grid_x, grid_y: value.grid_y, temperature_c: payload.temperature_c,
     feels_like_c: payload.feels_like_c ?? null, precipitation_probability: payload.precipitation_probability ?? null,
     precipitation_type: payload.precipitation_type, humidity: payload.humidity ?? null, air_quality: payload.air_quality ?? null,
-    is_stale: forcedStale };
+    sky: skyValue(payload.sky), is_stale: forcedStale };
 }
 async function readRecommendation(client, internal, userId, recommendationId, requestId) {
   const requestResult = await client.select('recommendation_requests', [['select',

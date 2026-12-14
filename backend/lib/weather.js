@@ -44,6 +44,10 @@ export function weatherGrid(lat, lon) {
 export function currentWeatherSlot(now) {
   const value = new Date(now); value.setUTCMinutes(0, 0, 0); return value.toISOString();
 }
+const KMA_SKY = new Map([['1','clear'], ['3','partly_cloudy'], ['4','cloudy']]);
+export function skyValue(value) {
+  return ['clear','partly_cloudy','cloudy'].includes(value) ? value : null;
+}
 function canonicalPayload(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const temperature = number(value.temperature_c); const feels = value.feels_like_c === null ? null : number(value.feels_like_c);
@@ -54,7 +58,7 @@ function canonicalPayload(value) {
       (probability !== null && (probability < 0 || probability > 100)) ||
       (humidity !== null && (humidity < 0 || humidity > 100)) || !PRECIPITATION.has(value.precipitation_type) ||
       (value.air_quality !== null && (typeof value.air_quality !== 'string' || value.air_quality.length > 40))) return null;
-  return { temperature_c: temperature, feels_like_c: feels, precipitation_probability: probability,
+  return { temperature_c: temperature, feels_like_c: feels, precipitation_probability: probability, sky: skyValue(value.sky),
     precipitation_type: value.precipitation_type, humidity, air_quality: value.air_quality };
 }
 // PostgREST returns timestamptz as "2026-10-11T03:00:00+00:00" while toISOString() gives "...00.000Z":
@@ -155,16 +159,18 @@ async function fetchKma(config, lat, lon, slot, request, now) {
     const parsed = Number(item.obsrValue); if (Number.isFinite(parsed)) value[item.category] = parsed;
   }
   if (!Number.isFinite(value.T1H)) return null;
-  // POP(강수확률)는 선택: slot 시각(KST) 또는 그 뒤 첫 예보 시각의 값. 단기예보가 실패하면 null.
-  let probability = null;
-  if (forecast) {
-    const target = kstParts(Date.parse(slot)); const key = `${target.date}${String(target.hour).padStart(2, '0')}00`;
-    const pops = forecast.filter(item => item?.category === 'POP' && Number.isFinite(Number(item.fcstValue)))
-      .map(item => ({ at: `${item.fcstDate}${item.fcstTime}`, value: Number(item.fcstValue) }))
-      .filter(item => item.at >= key).sort((left, right) => (left.at < right.at ? -1 : left.at > right.at ? 1 : 0));
-    if (pops.length) probability = pops[0].value;
-  }
-  const payload = canonicalPayload({ temperature_c: value.T1H, feels_like_c: feelsLike(value.T1H, value.WSD),
+  // 단기예보 한 시각에서 하늘 상태와 강수 확률을 읽는다. 예보가 없어도 실황을 제공한다.
+  const target = kstParts(Date.parse(slot));
+  const key = `${target.date}${String(target.hour).padStart(2, '0')}00`;
+  const rows = (forecast ?? []).filter(item => ['POP','SKY'].includes(item?.category))
+    .map(item => ({ at: `${item.fcstDate}${item.fcstTime}`, category: item.category, value: item.fcstValue }))
+    .filter(item => /^\d{12}$/.test(item.at) && item.at >= key)
+    .sort((a,b) => a.at.localeCompare(b.at));
+  const first = category => rows.find(row => row.at === rows[0].at && row.category === category)?.value;
+  const pop = first('POP');
+  const probability = /^\d{1,3}$/.test(String(pop)) && Number(pop) <= 100 ? Number(pop) : null;
+  const sky = KMA_SKY.get(String(first('SKY'))) ?? null;
+  const payload = canonicalPayload({ sky, temperature_c: value.T1H, feels_like_c: feelsLike(value.T1H, value.WSD),
     precipitation_probability: probability, precipitation_type: KMA_PTY[value.PTY] ?? 'unknown',
     humidity: Number.isFinite(value.REH) ? value.REH : null, air_quality: null });
   const issued = kmaBaseInstant(base.date, base.hour);

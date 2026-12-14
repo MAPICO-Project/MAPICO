@@ -195,3 +195,23 @@ test('#8 OOTD calendar days carry the saved-weather summary', async () => {
     precipitation_probability: 80, valid_at: '2026-10-01T03:00:00+00:00' });
   assert.equal(result.body.days[1].weather, null);
 });
+
+test('SKY는 같은 시각의 강수 확률과 함께 저장하고 알 수 없는 값은 null로 돌려준다', async () => {
+  const customEnv = { ...env, WEATHER_PROVIDER: 'kma', WEATHER_PROVIDER_API_KEY: 'test-weather-key' };
+  const ok = item => response(200, { response: { header: { resultCode: '00' }, body: { items: { item } } } });
+  for (const [code, sky] of [['1','clear'], ['3','partly_cloudy'], ['4','cloudy'], ['9',null], [null,null]]) {
+    const result = await invoke(weatherHandler, async (url, options) => {
+      const path = new URL(url).pathname;
+      if (path.endsWith('/find_weather_snapshot')) return response(200, null);
+      if (path.endsWith('/getUltraSrtNcst')) return ok([{ category: 'T1H', obsrValue: '5' }]);
+      if (path.endsWith('/getVilageFcst')) return code === null ? response(503, {}) : ok([
+        { category: 'SKY', fcstDate: '20261001', fcstTime: '1300', fcstValue: '4' },
+        { category: 'SKY', fcstDate: '20261001', fcstTime: '1200', fcstValue: code },
+      ]);
+      if (path.endsWith('/upsert_weather_snapshot')) return response(200, { ...snapshotRow('2026-10-01T03:00:00+00:00'), payload: JSON.parse(options.body).p_payload });
+      return authed(url) ?? assert.fail(path);
+    }, { customEnv, now: new Date('2026-10-01T03:05:00Z'), query: { region_code: 'seoul' } });
+    assert.equal(result.statusCode, 200);
+    assert.equal(result.body.sky, sky);
+  }
+});
