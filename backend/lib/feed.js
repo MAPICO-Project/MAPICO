@@ -79,7 +79,7 @@ function itemImageKey(post, item) {
   const path = item?.image_key;
   if (post.visibility !== 'public' || typeof path !== 'string') return null;
   const prefix = post.author.id + '/' + post.id + '/items/' + item.id + '/';
-  return path.startsWith(prefix) && path.endsWith('.png') && UUID.test(path.slice(prefix.length, -4)) ? path : null;
+  return path.startsWith(prefix) && /\.(?:png|jpg)$/.test(path) && UUID.test(path.slice(prefix.length, -4)) ? path : null;
 }
 function validLinkedItem(value) {
   return value && typeof value === 'object' && UUID.test(value.id ?? '') && Number.isInteger(value.position) &&

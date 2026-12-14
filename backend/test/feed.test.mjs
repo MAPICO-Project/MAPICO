@@ -248,37 +248,39 @@ test('피드의 복수 조건은 같은 항목 안에서 OR, 두 항목 사이�
   assert.equal(queries.length, 2);
 });
 
-test('공개를 선택한 경우에만 피드 복사본을 서명하고 누끼 원본은 노출하지 않는다', async () => {
-  const source = userId + '/' + garmentId + '/cutouts/item-0.png';
-  const destination = userId + '/' + postId + '/items/' + linkId + '/' + mediaId + '.png';
-  const post = { ...rawPost, author: { ...rawPost.author, id: userId }, linked_items: [{ ...rawPost.linked_items[0], image_key: destination }] };
-  const opts = { method: 'PATCH', query: { postId }, body: { visibility: 'public', share_item_images: true } };
-  for (const available of [true, false]) {
-    let published;
-    const result = await invoke(feedItem, async (url, options) => {
-      if (auth(url)) return auth(url);
-      const body = JSON.parse(options.body);
-      const path = new URL(url).pathname;
-      if (path.endsWith('/prepare_my_feed_images')) return response(200, { batch: mediaId, items: [{ id: linkId, source, destination }] });
-      if (path.endsWith('/object/copy')) {
-        assert.equal(body.sourceKey, source); assert.equal(body.destinationBucket, 'feed-private');
-        assert.equal(body.destinationKey, destination);
-        return response(available ? 200 : 500, {});
-      }
-      if (path.endsWith('/finish_my_feed_images')) { published = body.p_publish; return response(200, {}); }
-      if (path.endsWith('/sign/feed-private')) return response(200, body.paths.map(p =>
-        ({ path: p, signedURL: '/object/sign/feed-private/' + p + '?token=t' })));
-      return projection(url, post) ?? assert.fail(path);
-    }, opts);
-    assert.equal(published, available);
-    assert.equal(result.statusCode, available ? 200 : 503);
-    assert.equal(JSON.stringify(result.body).includes(source), false);
-    if (available) assert.ok(result.body.linked_items[0].image.url.includes(destination));
-  }
-  for (const body of [{ visibility: 'private', share_item_images: true }, { ...opts.body, garment_ids: [garmentId] }]) {
-    assert.equal((await invoke(feedItem, async () => assert.fail('network'), { ...opts, body })).statusCode, 422);
-  }
-});
+for (const ext of ['png', 'jpg']) {
+  test(ext + ' 공개를 선택한 경우에만 피드 복사본을 서명하고 누끼 원본은 노출하지 않는다', async () => {
+    const source = userId + '/' + garmentId + '/cutouts/item-0.' + ext;
+    const destination = userId + '/' + postId + '/items/' + linkId + '/' + mediaId + '.' + ext;
+    const post = { ...rawPost, author: { ...rawPost.author, id: userId }, linked_items: [{ ...rawPost.linked_items[0], image_key: destination }] };
+    const opts = { method: 'PATCH', query: { postId }, body: { visibility: 'public', share_item_images: true } };
+    for (const available of [true, false]) {
+      let published;
+      const result = await invoke(feedItem, async (url, options) => {
+        if (auth(url)) return auth(url);
+        const body = JSON.parse(options.body);
+        const path = new URL(url).pathname;
+        if (path.endsWith('/prepare_my_feed_images')) return response(200, { batch: mediaId, items: [{ id: linkId, source, destination }] });
+        if (path.endsWith('/object/copy')) {
+          assert.equal(body.sourceKey, source); assert.equal(body.destinationBucket, 'feed-private');
+          assert.equal(body.destinationKey, destination);
+          return response(available ? 200 : 500, {});
+        }
+        if (path.endsWith('/finish_my_feed_images')) { published = body.p_publish; return response(200, {}); }
+        if (path.endsWith('/sign/feed-private')) return response(200, body.paths.map(p =>
+          ({ path: p, signedURL: '/object/sign/feed-private/' + p + '?token=t' })));
+        return projection(url, post) ?? assert.fail(path);
+      }, opts);
+      assert.equal(published, available);
+      assert.equal(result.statusCode, available ? 200 : 503);
+      assert.equal(JSON.stringify(result.body).includes(source), false);
+      if (available) assert.ok(result.body.linked_items[0].image.url.includes(destination));
+    }
+    for (const body of [{ visibility: 'private', share_item_images: true }, { ...opts.body, garment_ids: [garmentId] }]) {
+      assert.equal((await invoke(feedItem, async () => assert.fail('network'), { ...opts, body })).statusCode, 422);
+    }
+  });
+}
 
 test('사진 서명 중 연결된 옷이 바뀌면 이전 사진을 반환하지 않는다', async () => {
   let count = 0;

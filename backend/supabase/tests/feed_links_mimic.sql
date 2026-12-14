@@ -10,12 +10,14 @@ select set_config('test.links_aesthetic',(select id::text from public.aesthetics
 create function pg_temp.mk_garment(p_user uuid,p_id uuid,p_category text,p_color text,p_pattern text)
 returns void language plpgsql as $$
 declare b uuid:=gen_random_uuid(); a uuid:=gen_random_uuid(); j uuid:=gen_random_uuid(); d uuid:=gen_random_uuid();
- k text:=p_user::text||'/links/'||p_id::text||'.png';
+ ext text:=case when p_category='bottom' then 'jpg' else 'png' end;
+ mime text:=case when ext='jpg' then 'image/jpeg' else 'image/png' end;
+ k text:=p_user::text||'/'||b::text||'/cutouts/item-0.'||ext;
 begin
  insert into public.garment_batches(id,user_id,status) values(b,p_user,'confirmed');
  insert into public.garment_assets(id,user_id,batch_id,kind,object_key,content_type,byte_size,verified_at)
-  values(a,p_user,b,'cutout',k,'image/png',12,now());
- insert into storage.objects(bucket_id,name,owner_id,metadata) values('closet-private',k,p_user,'{"mimetype":"image/png","size":12}');
+  values(a,p_user,b,'cutout',k,mime,12,now());
+ insert into storage.objects(bucket_id,name,owner_id,metadata) values('closet-private',k,p_user,jsonb_build_object('mimetype',mime,'size',12));
  insert into public.analysis_jobs(id,user_id,batch_id,status,completed_at) values(j,p_user,b,'succeeded',now());
  insert into public.garment_drafts(id,user_id,batch_id,job_id,item_index,asset_id,status,raw_prediction,model_version)
   values(d,p_user,b,j,0,a,'confirmed',jsonb_build_object('category',p_category),'v1');
@@ -127,7 +129,11 @@ end $$;
 select set_config('request.jwt.claim.sub','7a000000-0000-4000-8000-000000000001',true);
 do $$ declare post uuid:=current_setting('test.links_post')::uuid; plan jsonb; batch uuid;
 begin
+ perform public.update_my_feed_post(post,false,null,false,null,false,null,true,
+  array['7a100000-0000-4000-8000-000000000001'::uuid,'7a100000-0000-4000-8000-000000000002'::uuid]);
  plan:=public.prepare_my_feed_images(post);
+ assert plan->'items'->0->>'destination' like '%.png';
+ assert plan->'items'->1->>'destination' like '%.jpg';
  batch:=(plan->>'batch')::uuid;
  begin
   perform public.finish_my_feed_images(post,batch,true);
@@ -138,7 +144,8 @@ begin
  perform set_config('test.images',plan::text,true);
 end $$;
 reset role;
-insert into storage.objects(bucket_id,name) values ('feed-private',current_setting('test.images')::jsonb->'items'->0->>'destination');
+insert into storage.objects(bucket_id,name)
+ select 'feed-private',item->>'destination' from jsonb_array_elements(current_setting('test.images')::jsonb->'items') as item;
 set local role authenticated;
 select public.finish_my_feed_images(current_setting('test.links_post')::uuid,(current_setting('test.images')::jsonb->>'batch')::uuid,true);
 do $$ begin
@@ -149,12 +156,15 @@ do $$ declare item jsonb; begin
  item:=public.project_feed_posts('7a000000-0000-4000-8000-000000000002',array[current_setting('test.links_post')::uuid])->0->'linked_items'->0;
  assert item->>'image_key'=current_setting('test.images')::jsonb->'items'->0->>'destination';
  assert not (item ? 'garment_id' or item ? 'source');
+ item:=public.project_feed_posts('7a000000-0000-4000-8000-000000000002',array[current_setting('test.links_post')::uuid])->0->'linked_items'->1;
+ assert item->>'image_key'=current_setting('test.images')::jsonb->'items'->1->>'destination';
 end $$;
 set local role authenticated;
 select public.update_my_feed_post(current_setting('test.links_post')::uuid,false,null,false,null,true,'private',false,null);
 reset role;
 do $$ begin
  assert exists(select from public.storage_cleanup_queue where object_key=current_setting('test.images')::jsonb->'items'->0->>'destination');
+ assert exists(select from public.storage_cleanup_queue where object_key=current_setting('test.images')::jsonb->'items'->1->>'destination');
  assert public.project_feed_posts('7a000000-0000-4000-8000-000000000002',array[current_setting('test.links_post')::uuid])='[]'::jsonb;
 end $$;
 
