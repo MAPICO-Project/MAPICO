@@ -1411,7 +1411,7 @@
             "$ref": "#/components/responses/Unavailable"
           }
         },
-        "description": "issued_at=예보 발표 시각, valid_at=대상 시각. 관측값으로 표시하지 않는다. 위치는 lat+lon(위치 권한 허용) 또는 region_code(거절 후 시·도 직접 선택) 중 정확히 하나; 둘 다 없거나 둘 다 있거나 모르는 코드면 422 VALIDATION_ERROR. 지원 격자 외 좌표는 422 UNSUPPORTED_LOCATION. 위치는 격자로 축약 저장. 유효 캐시가 없고 API 장애면 503.",
+        "description": "issued_at=예보 발표 시각, valid_at=대상 시각. 관측값으로 표시하지 않는다. 위치는 lat+lon(위치 권한 허용) 또는 region_code(거절 후 시·도 직접 선택) 중 정확히 하나; 둘 다 없거나 둘 다 있거나 모르는 코드면 422 VALIDATION_ERROR. 지원 격자 외 좌표는 422 UNSUPPORTED_LOCATION. 위치는 격자로 축약 저장. 유효 캐시가 없고 API 장애면 503. sky는 맑음(clear), 구름 많음(partly_cloudy), 흐림(cloudy) 중 하나다. 정보가 없으면 null이다.",
         "x-implementation-status": "implemented-local"
       }
     },
@@ -1763,7 +1763,7 @@
             "$ref": "#/components/parameters/IdempotencyKey"
           }
         ],
-        "description": "하루 여러 건 허용(2026-10-10): 같은 날짜에 기록이 있어도 한 건 추가한다(Idempotency-Key 재전송만 같은 기록 반환). 착용(worn)만 기록하며 미래 날짜는 422. 피드 게시와 별도 명령. photo_upload_id로 선택 사진 1장을 같은 트랜잭션에서 붙인다(멱등 재생은 처음 기록을 그대로 돌려줌)."
+        "description": "하루 여러 건 허용(2026-10-10): 같은 날짜에 기록이 있어도 한 건 추가한다(Idempotency-Key 재전송만 같은 기록 반환). 착용(worn)만 기록하며 미래 날짜는 422. 피드 게시와 별도 명령. photo_upload_id로 선택 사진 1장을 같은 트랜잭션에서 붙인다(멱등 재생은 처음 기록을 그대로 돌려줌). 사진만 저장하는 경우 garment_ids에 []를 보내고 photo_upload_id에 검증된 업로드 ID를 넣는다. 코디 출처는 생략한다."
       }
     },
     "/ootd/calendar": {
@@ -2781,7 +2781,7 @@
             ]
           }
         ],
-        "description": "온도 하한 포함/상한 제외 [min,max), min<max. 삭제/비공개 제외, created_at DESC,id DESC."
+        "description": "예시 GET /feed?weather_tag=clear,rain. aesthetic_id와 weather_tag는 각각 쉼표로 여러 값을 보낼 수 있다. 같은 항목은 OR, 서로 다른 항목은 AND로 적용한다. cursor를 보낼 때는 같은 필터를 유지한다. 공개한 게시물을 created_at과 id 내림차순으로 반환한다. weather_code, temperature_min, temperature_max는 422를 반환한다."
       },
       "post": {
         "operationId": "createFeedPost",
@@ -2898,7 +2898,7 @@
             }
           }
         ],
-        "description": "공개 또는 소유자만. 원본 OOTD/Storage 경로/의류 ID 미노출."
+        "description": "공개 또는 소유자만. 원본 OOTD/Storage 경로/의류 ID 미노출. linked_items[].image는 피드 전용 의류 사진의 url과 expires_at을 담는다. 사진이 없으면 null이다."
       },
       "patch": {
         "operationId": "updateFeedPost",
@@ -2964,7 +2964,7 @@
             }
           }
         ],
-        "description": "public 전환에는 검증된 media 1개 이상. 비공개 전환 즉시 신규 URL 발급/피드/아카이브에서 차단."
+        "description": "public 전환에는 검증된 media 1개 이상. 비공개 전환 즉시 신규 URL 발급/피드/아카이브에서 차단. 옷 사진까지 공유하려면 초안에서 옷을 선택한 뒤 {\"visibility\":\"public\",\"share_item_images\":true}만 보낸다. 사진 복사에 실패하면 초안을 유지한다."
       },
       "delete": {
         "operationId": "deleteFeedPost",
@@ -7559,7 +7559,14 @@
               "type": "null"
             }
           }
-        }
+        },
+        "examples": [
+          {
+            "worn_on": "2026-12-14",
+            "garment_ids": [],
+            "photo_upload_id": "11111111-1111-4111-8111-111111111111"
+          }
+        ]
       },
       "FeedPostCreate": {
         "type": "object",
@@ -7637,7 +7644,7 @@
             }
           }
         ],
-        "description": "포스트에는 작성자 본인 옷장 아이템을 최소 1개 연결해야 한다. OOTD 출처(source_ootd_id UUID)가 없으면 garment_ids(1~10개)가 필수이고, 있으면 생략 시 그 OOTD의 아이템을 자동 연결한다(DB에서도 보장). 공유용 private draft만 생성. 검증된 feed media 확보 후 PATCH로 public 전환. source_ootd_id는 본인 것만 허용하고 DTO로 노출 금지. 갤러리 게시도 가능. 날씨는 사용자 입력 태그이며 실제 날씨 사실로 간주하지 않음. With source_ootd_id, omitted weather_tag/aesthetic_id copy the owned OOTD values. Explicit weather_tag:null clears; aesthetic_id:null is 422. Missing source aesthetic is 422. caption and visibility:private remain required. Photos are not copied: upload and verify feed media before publishing. Later OOTD edits do not change the post.",
+        "description": "포스트에는 작성자 본인 옷장 아이템을 최소 1개 연결해야 한다. OOTD 출처(source_ootd_id UUID)가 없으면 garment_ids(1~10개)가 필수이고, 있으면 생략 시 그 OOTD의 아이템을 자동 연결한다(DB에서도 보장). 공유용 private draft만 생성. 검증된 feed media 확보 후 PATCH로 public 전환. source_ootd_id는 본인 것만 허용하고 DTO로 노출 금지. 갤러리 게시도 가능. 날씨는 사용자 입력 태그이며 실제 날씨 사실로 간주하지 않음. With source_ootd_id, omitted weather_tag/aesthetic_id copy the owned OOTD values. Explicit weather_tag:null clears; aesthetic_id:null is 422. Missing source aesthetic is 422. caption and visibility:private remain required. Photos are not copied: upload and verify feed media before publishing. Later OOTD edits do not change the post. 사진만 있는 캘린더 기록을 공유할 때는 별도로 옷을 1~10벌 선택한다.",
         "allOf": [
           {
             "anyOf": [
@@ -7813,10 +7820,40 @@
           },
           "weather_tag": {
             "$ref": "#/components/schemas/WeatherTag"
+          },
+          "share_item_images": {
+            "type": "boolean",
+            "const": true,
+            "description": "선택한 옷의 누끼를 공유할 때만 사용한다. 게시물 사진 업로드와 의류 연결을 마친 뒤 visibility와 함께 보낸다."
           }
         },
         "minProperties": 1,
-        "description": "public 전환에는 검증된 media와 연결 아이템 1개 이상이 필요하다(없으면 409 FEED_CONFLICT)."
+        "description": "public 전환에는 검증된 media와 연결 아이템 1개 이상이 필요하다(없으면 409 FEED_CONFLICT).",
+        "if": {
+          "required": [
+            "share_item_images"
+          ]
+        },
+        "then": {
+          "maxProperties": 2,
+          "required": [
+            "visibility"
+          ],
+          "properties": {
+            "visibility": {
+              "const": "public"
+            }
+          }
+        },
+        "examples": [
+          {
+            "visibility": "public",
+            "share_item_images": true
+          },
+          {
+            "visibility": "public"
+          }
+        ]
       },
       "FeedLinkedItem": {
         "type": "object",
@@ -7846,11 +7883,23 @@
               "dress",
               "shoes",
               "bag",
+              "hat",
               "accessory"
             ]
+          },
+          "image": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AssetRead"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "피드용 복사본의 서명 주소와 만료 시각이다. 공유하지 않았거나 사진이 없으면 null이다."
           }
         },
-        "description": "연결 시점 스냅샷. 작성자가 원본 옷을 나중에 삭제해도 유지된다. 아이템 이미지는 공개하지 않는다(공개용 복사 업로드는 미구현·PM 협의)."
+        "description": "게시할 때 연결한 옷의 정보다. 공개용 사진은 작성자가 공유를 선택했을 때만 제공한다."
       },
       "FeedMediaCreate": {
         "type": "object",

@@ -155,6 +155,20 @@ export function createInternalClient({ env, request = fetch, requestId }) {
       try { const data = await response.json(); return Array.isArray(data) ? { data } : { error: failure(503, 'SUPABASE_UNAVAILABLE', requestId, true) }; }
       catch { return { error: failure(503, 'SUPABASE_UNAVAILABLE', requestId, true) }; }
     },
+    // 원본 파일은 앱이나 백엔드로 내려받지 않는다. DB에서 확인한 누끼만 별도 경로에 복사한다.
+    async copyFeedCutout(owner, post, item, batch) {
+      const source = item?.source;
+      const target = owner + '/' + post + '/items/' + item?.id + '/' + batch + '.png';
+      if (!storagePath(source) || !source.startsWith(owner + '/') ||
+          !/^[a-f0-9-]{36}\/[a-f0-9-]{36}\/cutouts\/[a-zA-Z0-9_./-]+\.png$/.test(source) ||
+          item.destination !== target || !storagePath(target)) return false;
+      const response = await call(new URL('/storage/v1/object/copy', base), {
+        method: 'POST', headers: { ...internalHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ bucketId: 'closet-private', sourceKey: source, destinationBucket: 'feed-private',
+          destinationKey: target, copyMetadata: false, metadata: {} })
+      });
+      return response?.status === 200;
+    },
     async signFeedStorage(paths, expiresIn = 300) {
       if (!Array.isArray(paths) || paths.length < 1 || paths.length > 100 ||
           paths.some(path => typeof path !== 'string' || !path || path.length > 1024)) {

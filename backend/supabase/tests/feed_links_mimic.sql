@@ -112,6 +112,52 @@ do $$ begin
  then raise exception 'FAIL relink replaces set'; end if;
 end $$;
 
+-- 게시물과 선택한 누끼가 모두 준비된 경우에만 피드 사진을 공개한다.
+insert into public.feed_media(user_id,post_id,object_key,position,verified_at,content_type,byte_size)
+ select user_id,id,user_id::text||'/'||id::text||'/look.jpg',0,now(),'image/jpeg',3
+ from public.feed_posts where id=current_setting('test.links_post')::uuid;
+set local role authenticated;
+select set_config('request.jwt.claim.sub','7a000000-0000-4000-8000-000000000002',true);
+do $$ begin
+ begin
+  perform public.prepare_my_feed_images(current_setting('test.links_post')::uuid);
+  raise exception '다른 계정의 사진을 요청했다';
+ exception when no_data_found then assert sqlerrm='feed_post_not_found'; end;
+end $$;
+select set_config('request.jwt.claim.sub','7a000000-0000-4000-8000-000000000001',true);
+do $$ declare post uuid:=current_setting('test.links_post')::uuid; plan jsonb; batch uuid;
+begin
+ plan:=public.prepare_my_feed_images(post);
+ batch:=(plan->>'batch')::uuid;
+ begin
+  perform public.finish_my_feed_images(post,batch,true);
+  raise exception '복사 전에 공개됐다';
+ exception when raise_exception then assert sqlerrm='invalid_feed_state'; end;
+ perform public.finish_my_feed_images(post,batch,false);
+ plan:=public.prepare_my_feed_images(post);
+ perform set_config('test.images',plan::text,true);
+end $$;
+reset role;
+insert into storage.objects(bucket_id,name) values ('feed-private',current_setting('test.images')::jsonb->'items'->0->>'destination');
+set local role authenticated;
+select public.finish_my_feed_images(current_setting('test.links_post')::uuid,(current_setting('test.images')::jsonb->>'batch')::uuid,true);
+do $$ begin
+ assert (public.prepare_my_feed_images(current_setting('test.links_post')::uuid)->>'published')::boolean;
+end $$;
+reset role;
+do $$ declare item jsonb; begin
+ item:=public.project_feed_posts('7a000000-0000-4000-8000-000000000002',array[current_setting('test.links_post')::uuid])->0->'linked_items'->0;
+ assert item->>'image_key'=current_setting('test.images')::jsonb->'items'->0->>'destination';
+ assert not (item ? 'garment_id' or item ? 'source');
+end $$;
+set local role authenticated;
+select public.update_my_feed_post(current_setting('test.links_post')::uuid,false,null,false,null,true,'private',false,null);
+reset role;
+do $$ begin
+ assert exists(select from public.storage_cleanup_queue where object_key=current_setting('test.images')::jsonb->'items'->0->>'destination');
+ assert public.project_feed_posts('7a000000-0000-4000-8000-000000000002',array[current_setting('test.links_post')::uuid])='[]'::jsonb;
+end $$;
+
 -- DB-level guarantees independent of the RPCs.
 do $$ declare legacy uuid:='7a300000-0000-4000-8000-000000000001'; begin
  -- Cross-owner link is impossible even for privileged writers.

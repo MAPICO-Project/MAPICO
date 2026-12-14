@@ -70,7 +70,7 @@ test('private post create, detail, update and delete use narrow RPCs and safe pr
   const created = await invoke(feedCollection, request, { method: 'POST', headers: { 'idempotency-key': 'feed-post-one' },
     body: { caption: 'look', aesthetic_id: aestheticId, visibility: 'private', garment_ids: [garmentId.toUpperCase()] } });
   assert.equal(created.statusCode, 201); assert.equal(calls[0].p_weather_code, null); assert.equal(created.body.author.id, userId);
-  assert.deepEqual(calls[0].p_garment_ids, [garmentId]); assert.deepEqual(created.body.linked_items, [{ id: linkId, position: 0, category: 'top' }]);
+  assert.deepEqual(calls[0].p_garment_ids, [garmentId]); assert.deepEqual(created.body.linked_items, [{ id: linkId, position: 0, category: 'top', image: null }]);
   const detail = await invoke(feedItem, request, { query: { postId } }); assert.equal(detail.statusCode, 200);
   const updated = await invoke(feedItem, request, { method: 'PATCH', query: { postId }, body: { caption: 'new' } });
   assert.equal(updated.statusCode, 200); assert.equal(calls[1].p_has_caption, true); assert.equal(calls[1].p_has_visibility, false);
@@ -246,4 +246,51 @@ test('피드의 복수 조건은 같은 항목 안에서 OR, 두 항목 사이�
     assert.ok([400,422].includes(result.statusCode));
   }
   assert.equal(queries.length, 2);
+});
+
+test('공개를 선택한 경우에만 피드 복사본을 서명하고 누끼 원본은 노출하지 않는다', async () => {
+  const source = userId + '/' + garmentId + '/cutouts/item-0.png';
+  const destination = userId + '/' + postId + '/items/' + linkId + '/' + mediaId + '.png';
+  const post = { ...rawPost, author: { ...rawPost.author, id: userId }, linked_items: [{ ...rawPost.linked_items[0], image_key: destination }] };
+  const opts = { method: 'PATCH', query: { postId }, body: { visibility: 'public', share_item_images: true } };
+  for (const available of [true, false]) {
+    let published;
+    const result = await invoke(feedItem, async (url, options) => {
+      if (auth(url)) return auth(url);
+      const body = JSON.parse(options.body);
+      const path = new URL(url).pathname;
+      if (path.endsWith('/prepare_my_feed_images')) return response(200, { batch: mediaId, items: [{ id: linkId, source, destination }] });
+      if (path.endsWith('/object/copy')) {
+        assert.equal(body.sourceKey, source); assert.equal(body.destinationBucket, 'feed-private');
+        assert.equal(body.destinationKey, destination);
+        return response(available ? 200 : 500, {});
+      }
+      if (path.endsWith('/finish_my_feed_images')) { published = body.p_publish; return response(200, {}); }
+      if (path.endsWith('/sign/feed-private')) return response(200, body.paths.map(p =>
+        ({ path: p, signedURL: '/object/sign/feed-private/' + p + '?token=t' })));
+      return projection(url, post) ?? assert.fail(path);
+    }, opts);
+    assert.equal(published, available);
+    assert.equal(result.statusCode, available ? 200 : 503);
+    assert.equal(JSON.stringify(result.body).includes(source), false);
+    if (available) assert.ok(result.body.linked_items[0].image.url.includes(destination));
+  }
+  for (const body of [{ visibility: 'private', share_item_images: true }, { ...opts.body, garment_ids: [garmentId] }]) {
+    assert.equal((await invoke(feedItem, async () => assert.fail('network'), { ...opts, body })).statusCode, 422);
+  }
+});
+
+test('사진 서명 중 연결된 옷이 바뀌면 이전 사진을 반환하지 않는다', async () => {
+  let count = 0;
+  const result = await invoke(feedCollection, async url => {
+    if (auth(url)) return auth(url);
+    if (sign(url)) return sign(url);
+    if (String(url).includes('/rpc/project_feed_posts')) {
+      count++;
+      return response(200, [count === 1 ? rawPost : { ...rawPost, linked_items: [] }]);
+    }
+    return response(200, [{ id: postId, created_at: rawPost.created_at }]);
+  });
+  assert.equal(result.statusCode, 409);
+  assert.equal(result.body.error.code, 'FEED_CONFLICT');
 });

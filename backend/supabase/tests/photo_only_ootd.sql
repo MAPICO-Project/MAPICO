@@ -33,5 +33,13 @@ begin
  perform public.update_my_ootd_with_photo((x->>'ootd_id')::uuid,1,false,null,false,null,false,null,false,null,
     false,null,true,'수정',false,null,false,null,false,null);
  assert exists(select from public.ootd_entries where id=(x->>'ootd_id')::uuid and note='수정' and version=2);
+ assert public.get_my_ootd_calendar(current_date-1,current_date-1)->0->>'has_photo'='true';
+ begin
+  perform public.update_my_ootd_with_photo((x->>'ootd_id')::uuid,1,false,null,false,null,false,null,false,null,
+    false,null,true,'충돌',false,null,false,null,false,null);
+  raise exception '이전 버전으로 수정됐다';
+ exception when sqlstate 'P0001' then assert sqlerrm='version_conflict'; end;
+ perform public.delete_my_ootd((x->>'ootd_id')::uuid,'delete-photo');
+ assert public.get_my_ootd_calendar(current_date-1,current_date-1)='[]'::jsonb;
 end $$;
 rollback;
