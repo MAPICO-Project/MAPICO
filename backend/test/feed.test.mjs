@@ -223,3 +223,27 @@ test('v0.5 feed source copy passes presence flags and refuses explicit null aest
     { method: 'POST', body: base, headers: { 'idempotency-key': 'source-null-test' } });
   assert.equal(missingSourceAesthetic.statusCode, 422);
 });
+
+test('피드의 복수 조건은 같은 항목 안에서 OR, 두 항목 사이에서 AND로 조회하고 커서에 묶는다', async () => {
+  const queries = [];
+  const request = async url => auth(url) ?? projection(url) ?? sign(url) ?? (() => {
+    queries.push(new URL(url).searchParams);
+    return response(200, [{ id: postId, created_at: rawPost.created_at }, { id: authorId, created_at: rawPost.created_at }]);
+  })();
+  const query = { limit: '1', weather_tag: 'rain,clear,rain', aesthetic_id: linkId.toUpperCase() + ',' + aestheticId };
+  const page = await invoke(feedCollection, request, { query });
+  assert.equal(page.statusCode, 200);
+  assert.equal(queries[0].get('weather_tag'), 'in.(clear,rain)');
+  assert.equal(queries[0].get('aesthetic_id'), 'in.(' + aestheticId + ',' + linkId + ')');
+  const cursor = page.body.next_cursor;
+  const next = await invoke(feedCollection, request, { query: { ...query, cursor,
+    weather_tag: 'clear,rain', aesthetic_id: aestheticId + ',' + linkId } });
+  assert.equal(next.statusCode, 200);
+  assert.ok(queries[1].get('or').includes(postId));
+  for (const invalid of [{ weather_tag: 'hot', cursor }, { aesthetic_id: aestheticId, cursor },
+    { weather_tag: 'clear,' }, { aesthetic_id: linkId + ',x' }, { aesthetic_id: [linkId, aestheticId] }]) {
+    const result = await invoke(feedCollection, request, { query: { ...query, ...invalid } });
+    assert.ok([400,422].includes(result.statusCode));
+  }
+  assert.equal(queries.length, 2);
+});

@@ -53,11 +53,17 @@ function listParams(req, requestId, kind) {
   if (typeof rawLimit !== 'string' || !/^(?:[1-9]|[1-9][0-9]|100)$/.test(rawLimit)) return { error: validation(requestId, 400) };
   const filters = {};
   if (kind === 'feed') {
-    const aesthetic = query.aesthetic_id === undefined ? null : scalar(query.aesthetic_id);
-    const weather = query.weather_tag === undefined ? null : scalar(query.weather_tag);
-    if (aesthetic !== null && (typeof aesthetic !== 'string' || !UUID.test(aesthetic))) return { error: validation(requestId, 400) };
-    if (query.weather_tag !== undefined && !WEATHER_TAGS.has(weather)) return { error: validation(requestId) };
-    Object.assign(filters, { aesthetic: aesthetic?.toLowerCase() ?? null, weather });
+    // 정렬한 문자열을 커서에도 저장한다. 단일 값과 기존 커서 형식은 유지한다.
+    for (const [param, key, valid] of [
+      ['aesthetic_id', 'aesthetic', value => UUID.test(value)],
+      ['weather_tag', 'weather', value => WEATHER_TAGS.has(value)]
+    ]) {
+      const raw = query[param];
+      if (raw === undefined) { filters[key] = null; continue; }
+      const values = typeof raw === 'string' ? raw.split(',') : [];
+      if (!values.length || values.some(value => !valid(value))) return { error: validation(requestId, key === 'weather' ? 422 : 400) };
+      filters[key] = [...new Set(values.map(value => value.toLowerCase()))].sort().join(',');
+    }
   }
   const cursor = query.cursor === undefined ? null : decodeCursor(scalar(query.cursor), kind, filters);
   if (query.cursor !== undefined && !cursor) return { error: validation(requestId, 400) };
@@ -130,12 +136,16 @@ async function projectOne(auth, id, d, status) {
   const result = await projectAndSign(auth.user.id, [id], d); if (result.error) return result;
   return result.data.length === 1 ? { data: result.data[0] } : { error: failure(status, 'FEED_POST_NOT_FOUND', d.requestId) };
 }
+// 허용한 UUID와 날씨 태그만 PostgREST 조건에 사용한다.
+function matchAny(list) {
+  return list.includes(',') ? `in.(${list})` : `eq.${list}`;
+}
 async function idsPage(auth, parsed, kind, d) {
   const filters = [];
   if (kind === 'feed') {
     filters.push(['visibility', 'eq.public'], ['deleted_at', 'is.null']);
-    if (parsed.filters.aesthetic) filters.push(['aesthetic_id', `eq.${parsed.filters.aesthetic}`]);
-    if (parsed.filters.weather) filters.push(['weather_tag', `eq.${parsed.filters.weather}`]);
+    if (parsed.filters.aesthetic) filters.push(['aesthetic_id', matchAny(parsed.filters.aesthetic)]);
+    if (parsed.filters.weather) filters.push(['weather_tag', matchAny(parsed.filters.weather)]);
   } else if (kind === 'mine') filters.push(['user_id', `eq.${auth.user.id}`], ['deleted_at', 'is.null']);
   if (kind === 'likes') {
     const internal = createInternalClient(d); if (internal.error) return internal;
