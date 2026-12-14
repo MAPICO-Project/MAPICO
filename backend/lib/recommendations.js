@@ -189,7 +189,14 @@ async function aiRecommendation({ auth, dependencies, rows, scores, preferences,
       const id = score.garment_id.toLowerCase(); if (!styleScores.has(id)) styleScores.set(id, []);
       styleScores.get(id).push({ style_id: styleId, score: score.score });
     }
-    const wardrobe = rows.map(row => wardrobeItem(row, styleScores.get(row.id.toLowerCase())));
+    const feedback = await auth.client.rpc('get_my_recommendation_wear_feedback', { p_garment_ids: rows.map(row => row.id) });
+    if (feedback.error) {
+      (dependencies.logger ?? console).warn(JSON.stringify({ event: 'recommendation_wear_feedback_unavailable', request_id: dependencies.requestId }));
+    }
+    const wardrobe = rows.map(row => {
+      const id = row.id.toLowerCase();
+      return wardrobeItem(row, styleScores.get(id), feedback.data?.[id]);
+    });
     return requestAiRecommendation({ env: dependencies.env, request: dependencies.aiRequest ?? dependencies.request ?? fetch,
       payload: buildRecommendRequest({ weather, styles, wardrobe }), wardrobeIds: new Set(wardrobe.map(item => item.item_id)),
       requestedCount, timeoutMs: dependencies.aiTimeoutMs ?? AI_TIMEOUT_MS });

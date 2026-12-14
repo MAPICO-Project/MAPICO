@@ -85,4 +85,34 @@ do $$ begin
  then raise exception 'FAIL begin_my_recommendation must have exactly one signature'; end if;
 end $$;
 
+-- 같은 옷의 평균은 별점이 있는 기록만 센다. 착용 횟수는 별점 없는 기록도 센다.
+update public.ootd_entries set rating=5
+ where user_id='7a000000-0000-4000-8000-000000000001' and worn_on=current_date-1;
+insert into public.ootd_entries(user_id,worn_on,wear_status,rating,item_snapshot) values
+ ('7a000000-0000-4000-8000-000000000001',current_date-4,'worn',3,
+  '[{"garment_id":"7a500000-0000-4000-8000-000000000002"},{"garment_id":"7a500000-0000-4000-8000-000000000002"}]'),
+ ('7a000000-0000-4000-8000-000000000002',current_date-1,'worn',1,
+  '[{"garment_id":"7a500000-0000-4000-8000-000000000002"}]');
+set local role authenticated;
+do $$ declare g uuid:='7a500000-0000-4000-8000-000000000002'; begin
+ if public.get_my_recommendation_wear_feedback(array[g]) <> '{}'::jsonb then
+   raise exception '다른 사용자의 옷을 반환했다'; end if;
+end $$;
+select set_config('request.jwt.claim.sub','7a000000-0000-4000-8000-000000000001',true);
+do $$ declare g1 uuid:='7a500000-0000-4000-8000-000000000001'; g2 uuid:='7a500000-0000-4000-8000-000000000002';
+ g3 uuid:='7a500000-0000-4000-8000-000000000003'; f jsonb; begin
+ f:=public.get_my_recommendation_wear_feedback(array[g1,g2,g3]);
+ if f->g1::text is distinct from '{"rating":5,"wear_count":1}'::jsonb
+ or f->g3::text is distinct from '{"rating":null,"wear_count":1}'::jsonb
+ or f->g2::text is distinct from '{"rating":4,"wear_count":3}'::jsonb then raise exception '착용 집계 오류 %', f; end if;
+end $$;
+reset role;
+delete from public.ootd_entries where user_id='7a000000-0000-4000-8000-000000000001' and worn_on=current_date-1;
+update public.ootd_entries set rating=4 where user_id='7a000000-0000-4000-8000-000000000001' and worn_on=current_date-2;
+set local role authenticated;
+do $$ declare g1 uuid:='7a500000-0000-4000-8000-000000000001'; g2 uuid:='7a500000-0000-4000-8000-000000000002'; f jsonb; begin
+ f:=public.get_my_recommendation_wear_feedback(array[g1,g2]);
+ if f->g1::text is distinct from '{"rating":null,"wear_count":0}'::jsonb
+ or f->g2::text is distinct from '{"rating":3.5,"wear_count":2}'::jsonb then raise exception '기록 수정·삭제 집계 오류 %', f; end if;
+end $$;
 rollback;

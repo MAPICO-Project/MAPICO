@@ -50,9 +50,12 @@ export function weatherInput(weather) {
 }
 
 // 옷 한 벌 → AI WardrobeItemInput. 숨은 속성은 값이 있을 때만 보낸다. 사용자 따뜻함은 attributes.user_warmth.
-export function wardrobeItem(row, styleScores) {
+export function wardrobeItem(row, styleScores, feedback) {
   const attributes = row.attributes && typeof row.attributes === 'object' && !Array.isArray(row.attributes) ? row.attributes : {};
   const item = { item_id: row.id.toLowerCase(), category: row.category };
+  // 착용 이력(get_my_recommendation_wear_feedback)도 값이 있을 때만 보낸다. 별점이 없는 옷은 AI가 별점을 반영하지 않는다.
+  if (Number.isFinite(feedback?.rating) && feedback.rating >= 1 && feedback.rating <= 5) item.rating = feedback.rating;
+  if (Number.isSafeInteger(feedback?.wear_count) && feedback.wear_count >= 0) item.wear_count = feedback.wear_count;
   const subcategory = attributes.subcategory;
   item.subcategory = typeof subcategory === 'string' && SUBCATEGORIES[row.category]?.includes(subcategory) ? subcategory : null;
   // 현재 AI 추천 계약은 모자를 accessory / hat으로 받는다.
