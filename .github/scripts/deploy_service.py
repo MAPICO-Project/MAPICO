@@ -26,7 +26,7 @@ HOST = 'mafico-service.vercel.app'
 TEAM_TEST = 'mafico-demo.vercel.app'
 CLI = shutil.which('vercel.cmd' if os.name == 'nt' else 'vercel')
 BACKEND = Path('backend').resolve()
-CODE = ('lib', 'api')
+CODE = ('lib', 'api', 'deploy')
 PACKAGE = ('package.json', 'package-lock.json')
 
 

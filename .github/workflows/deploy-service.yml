@@ -6,6 +6,7 @@ on:
     paths:
       - 'backend/lib/**'
       - 'backend/api/**'
+      - 'backend/deploy/**'
       - 'backend/package.json'
       - 'backend/package-lock.json'
       - '.github/workflows/deploy-service.yml'
