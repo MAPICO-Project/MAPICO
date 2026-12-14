@@ -3664,7 +3664,7 @@
             "$ref": "#/components/responses/Unavailable"
           }
         },
-        "description": "Four ordinary editable/deletable default folders are created once per profile; max 50 total. Names are trimmed and unique case-insensitively."
+        "description": "가입 직후에는 빈 목록(items: [])을 반환한다. 사용자는 POST /outfit-folders로 최대 50개까지 직접 만든다. 폴더 이름은 앞뒤 공백을 제거하고 대소문자를 구분하지 않고 중복을 검사한다."
       },
       "post": {
         "operationId": "createOutfitFolder",

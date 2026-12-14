@@ -41,7 +41,7 @@
 
 ### R7 연결 계약
 
-- `GET/POST /outfit-folders`, `GET/PATCH/DELETE /outfit-folders/{folderId}`, entries 조회·추가·삭제를 제공한다. 기본 4개 폴더도 일반 폴더처럼 수정·삭제하며 사용자당 최대 50개다. 생성은 Idempotency-Key, 수정은 expected_version이 필수다. 하나의 코디·게시물을 여러 폴더에 넣을 수 있다.
+- `GET/POST /outfit-folders`, `GET/PATCH/DELETE /outfit-folders/{folderId}`, entries 조회·추가·삭제를 제공한다. 신규 회원은 빈 목록으로 시작한다. 사용자는 폴더를 최대 50개까지 직접 만들 수 있다. 생성은 Idempotency-Key, 수정은 expected_version이 필수다. 하나의 코디·게시물을 여러 폴더에 넣을 수 있다.
 - 폴더에 게시물을 추가하면 자동으로 저장한다. 폴더·항목 삭제는 저장을 취소하지 않는다. 게시물 저장 해제는 해당 게시물의 모든 폴더 항목을 함께 제거한다. `POST /saved-outfits`의 folder_ids(최대 10개)는 코디 생성과 원자적으로 처리한다.
 - `PUT/DELETE /feed/{postId}/save`는 204, `GET /me/saved-posts`는 saved_at이 포함된 페이지다. 좋아요와 저장은 독립이다. FeedPost에 saved_by_me를 추가했다. 저장·좋아요·폴더의 SavedPostView는 available일 때 평평한 FeedPost + post_id/status, private일 때 post_id/status만 반환한다. 저장 목록은 두 경우 모두 saved_at을 포함한다. 삭제된 게시물은 제거한다.
 - `GET/PUT /me/notification-settings`는 outfit_reminder와 version을 반환한다. 초기값은 비활성·08:30·version 1이며 PUT은 expected_version과 enabled/time을 요구한다. 시간은 15분 간격이며 꺼도 선택 시간을 보존한다. 발송 기능은 없다.

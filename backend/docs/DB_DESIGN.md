@@ -38,6 +38,8 @@
 | `20261117074630_folders_saves.sql` | outfit_folders·outfit_folder_entries·feed_post_saves, 기본 폴더 생성/기존 회원 채우기, 원자적 폴더·저장 RPC, 비공개 자리 표시, 삭제 게시물 정리, folder_cover 업로드 |
 | `20261117074636_settings_accessories_sources.sql` | notification_settings·profile_links, SNS/알림 RPC, saved_outfits의 따라입기 출처·초기 폴더 지정, 액세서리 7종 검증·인덱스, vintage_layered 이름 변경, 탈퇴 삭제 순서 보완 |
 
+`20261214023428_manual_outfit_folders.sql`은 가입 시 폴더를 만드는 트리거와 함수를 제거한다. 기존 폴더와 저장 항목은 유지한다.
+
 새 테이블은 본인 SELECT만 허용하고 인증 사용자 직접 쓰기는 차단한다. security definer RPC는 auth.uid()를 확인하고 사용자 프로필 잠금으로 폴더/저장 변경을 직렬화한다. 폴더 항목은 저장 코디와 게시물 중 정확히 하나만 참조하며, 복합 FK로 폴더·코디의 소유자를 묶는다. 게시물 항목은 해당 사용자의 저장 행에도 FK로 연결하므로 저장 해제가 모든 폴더에서 제거된다. 폴더 삭제는 대상 코디·저장을 지우지 않는다.
 
 비공개 게시물의 상세 데이터는 RLS를 우회해 반환하지 않는다. 아카이브 RPC는 본인 참조의 상태만 반환하며, available 상세는 기존 서비스 전용 projection·미디어 서명·재검증을 거친다. deleted_at 변경 시 저장·좋아요를 제거하고 폴더 게시물 항목은 cascade로 정리한다.
