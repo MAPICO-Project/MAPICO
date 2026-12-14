@@ -5,8 +5,10 @@
 import { aiServerEndpoint } from './ai-recommend.js';
 import { createInternalClient } from './supabase-internal.js';
 
-// Modal이 쉬고 있다가 켜지면 접수 응답까지 5초를 넘길 수 있다(2026-12-14 운영 기록: 5초 초과로 실패 후 결과 409).
-export const ANALYZE_TIMEOUT_MS = 20000;
+// 사용자 요청 안에서 AI 접수 응답을 오래 기다리지 않는다. 켜져 있는 Modal은 1초 안에 답한다.
+// 꺼져 있던 Modal은 20초 넘게 걸린다(2026-12-14 운영 기록). 기다림을 끊어도 Modal은 요청을 받아 분석하고 결과를 보낸다.
+// 그래서 시간 초과는 실패가 아니다(아래 dispatchAnalysisJob 참고). 앱은 바로 분석 중 화면으로 넘어간다.
+export const ANALYZE_TIMEOUT_MS = 3000;
 export const DISPATCH_LEASE_SECONDS = 900; // AI가 CPU에서 모델을 처음 불러오면 1~2분 걸린다(AI 02-specs §8).
 export const SOURCE_URL_SECONDS = 900;
 export const CALLBACK_PATH = '/api/internal/ai/analysis-result';
