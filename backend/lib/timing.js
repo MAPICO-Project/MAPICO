@@ -32,26 +32,44 @@ export function installFetchTiming(target = globalThis) {
   target.fetch = async function timedFetch(input, init) {
     const spans = store.getStore();
     if (!spans) return original(input, init);
-    const begin = performance.now();
+    const start = performance.now();
     try { return await original(input, init); } finally {
-      spans.push({ kind: callKind(input instanceof Request ? input.url : input), ms: performance.now() - begin });
+      spans.push({ kind: callKind(input instanceof Request ? input.url : input), start, end: performance.now() });
     }
   };
   installed = true;
 }
 
-// 같은 종류는 횟수와 합계로 묶는다. 예: rpc.list_my_garments 2회 140ms → "rpc.list_my_garments;dur=140;desc=2"
-export function summarize(spans) {
-  const groups = new Map();
-  for (const { kind, ms } of spans) {
-    const group = groups.get(kind) ?? { kind, count: 0, ms: 0 };
-    group.count += 1; group.ms += ms; groups.set(kind, group);
+// 겹치는 구간을 한 번만 센 실제 경과 시간. 호출을 동시에 하면 합계(sum)보다 작다.
+// 예: 100ms 호출 두 개를 동시에 하면 sum 200ms, wall 100ms.
+export function wallTime(spans) {
+  if (!spans.length) return 0;
+  const [first, ...rest] = [...spans].sort((a, b) => a.start - b.start);
+  let total = 0; let open = first.start; let close = first.end;
+  for (const { start, end } of rest) {
+    if (start > close) { total += close - open; open = start; close = end; } else close = Math.max(close, end);
   }
-  return [...groups.values()].sort((a, b) => b.ms - a.ms).map(g => ({ kind: g.kind, count: g.count, ms: Math.round(g.ms) }));
+  return total + close - open;
 }
 
-export function serverTiming({ totalMs, cold, calls }) {
-  const parts = [`total;dur=${Math.round(totalMs)}`, ...calls.map(c => `${c.kind};dur=${c.ms};desc=${c.count}`)];
+// 같은 종류는 횟수, 실제 경과 시간(wall_ms), 합계(sum_ms)로 묶는다.
+// external_wall_ms: 모든 바깥 호출의 실제 경과 시간. own_ms: 전체에서 그 시간을 뺀 백엔드 자체 처리 시간.
+export function summarize(spans, totalMs = 0) {
+  const groups = new Map();
+  for (const span of spans) {
+    const group = groups.get(span.kind) ?? { kind: span.kind, spans: [] };
+    group.spans.push(span); groups.set(span.kind, group);
+  }
+  const calls = [...groups.values()].map(g => ({ kind: g.kind, count: g.spans.length, wall_ms: Math.round(wallTime(g.spans)),
+    sum_ms: Math.round(g.spans.reduce((sum, s) => sum + s.end - s.start, 0)) })).sort((a, b) => b.wall_ms - a.wall_ms);
+  const externalWall = wallTime(spans);
+  return { calls, external_wall_ms: Math.round(externalWall), own_ms: Math.max(0, Math.round(totalMs - externalWall)) };
+}
+
+// Server-Timing의 dur는 실제 경과 시간이다. desc에 횟수와 합계를 적는다. 예: storage;dur=120;desc="3x sum 340"
+export function serverTiming({ totalMs, cold, calls, external_wall_ms: external, own_ms: own }) {
+  const parts = [`total;dur=${Math.round(totalMs)}`, `external;dur=${external}`, `own;dur=${own}`,
+    ...calls.map(c => `${c.kind};dur=${c.wall_ms};desc="${c.count}x sum ${c.sum_ms}"`)];
   if (cold) parts.push('cold;desc=1');
   return parts.join(', ');
 }
@@ -60,7 +78,7 @@ export function serverTiming({ totalMs, cold, calls }) {
 export async function measure(route, res, run, { log = console.log } = {}) {
   const spans = []; const begin = performance.now();
   const cold = served === 0; served += 1;
-  const finish = () => ({ totalMs: performance.now() - begin, cold, calls: summarize(spans) });
+  const finish = () => { const totalMs = performance.now() - begin; return { totalMs, cold, ...summarize(spans, totalMs) }; };
   // 응답을 보내기 직전에 헤더를 넣는다. 헤더를 보낸 뒤에는 넣지 않는다.
   const end = res.end;
   res.end = function timedEnd(...args) {
@@ -72,6 +90,7 @@ export async function measure(route, res, run, { log = console.log } = {}) {
   } finally {
     const result = finish();
     log(JSON.stringify({ event: 'request_timing', route, status: res.statusCode, total_ms: Math.round(result.totalMs),
-      cold: result.cold, instance_age_s: Math.round((Date.now() - startedAt) / 1000), calls: result.calls }));
+      cold: result.cold, instance_age_s: Math.round((Date.now() - startedAt) / 1000), external_wall_ms: result.external_wall_ms,
+      own_ms: result.own_ms, calls: result.calls }));
   }
 }
