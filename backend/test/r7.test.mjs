@@ -24,6 +24,16 @@ async function invoke(create,request,opts={}) {
  const res={setHeader(){},status(s){out.statusCode=s;return this;},json(b){out.body=b;return out;},end(){return out;}};
  return create({env,request,createRequestId:()=>id(99)})(req,res);
 }
+test('가입 후 첫 폴더를 만들기 전에는 빈 목록을 반환한다', async () => {
+  const list = await invoke(folders, async url => {
+    if (auth(url)) return auth(url);
+    assert.ok(new URL(url).pathname.endsWith('/outfit_folders'));
+    return response([]);
+  });
+  assert.equal(list.statusCode, 200);
+  assert.deepEqual(list.body.items, []);
+});
+
 test('folders CRUD and duplicate entries use owner-filtered reads, versioned RPC and flat private references',async()=>{
  const calls=[];let duplicate=false;
  const request=async(url,opts)=>{

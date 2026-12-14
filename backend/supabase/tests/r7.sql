@@ -35,14 +35,19 @@ insert into public.mimic_requests(id,user_id,post_id,status,completed_at,retenti
 set local role authenticated;
 select set_config('request.jwt.claim.sub','76000000-0000-4000-8000-000000000001',true);
 do $$ declare f uuid; f2 uuid; e jsonb; saved uuid; before_n integer; n jsonb; begin
- if (select count(*) from public.outfit_folders)<>4 then raise exception 'default folders/RLS'; end if;
+ if exists(select 1 from public.outfit_folders) then raise exception '가입 시 폴더가 자동 생성됨'; end if;
+ saved:=(public.create_my_saved_outfit('첫 코디',null,array['76500000-0000-4000-8000-000000000001'::uuid],null,'saved-no-folder','{}')->>'saved_outfit_id')::uuid;
+ if not exists(select 1 from public.saved_outfits where id=saved) or exists(select 1 from public.outfit_folders)
+ then raise exception '폴더 없이 코디 저장 실패'; end if;
  begin insert into public.outfit_folders(user_id,name,position) values(auth.uid(),'forged',0); raise exception 'direct write'; exception when insufficient_privilege then null; end;
  f:=(public.write_my_folder('create',null,null,'{"name":"New"}','folder-test-one')->>'folder_id')::uuid;
+ if not exists(select 1 from public.outfit_folders where id=f and position=0)
+ then raise exception '첫 폴더의 위치 오류'; end if;
  if (public.write_my_folder('create',null,null,'{"name":"New"}','folder-test-one')->>'folder_id')::uuid<>f then raise exception 'replay'; end if;
  begin perform public.write_my_folder('create',null,null,'{"name":" new "}','folder-test-two'); raise exception 'duplicate'; exception when raise_exception then if sqlerrm<>'folder_name_taken' then raise; end if; end;
  perform public.write_my_folder('patch',f,null,'{"name":"Renamed","position":8,"expected_version":1}');
  begin perform public.write_my_folder('patch',f,null,'{"name":"stale","expected_version":1}'); raise exception 'version'; exception when raise_exception then if sqlerrm<>'version_conflict' then raise; end if; end;
- select id into f2 from public.outfit_folders where id<>f limit 1;
+ f2:=(public.write_my_folder('create',null,null,'{"name":"두 번째"}','folder-test-second')->>'folder_id')::uuid;
  e:=public.write_my_folder('add',f,null,'{"post_id":"77000000-0000-4000-8000-000000000001"}');
  if e->>'created'<>'true' then raise exception 'new entry'; end if;
  if public.write_my_folder('add',f,null,'{"post_id":"77000000-0000-4000-8000-000000000001"}')->>'created'<>'false' then raise exception 'duplicate entry'; end if;
@@ -91,7 +96,7 @@ do $$ declare states jsonb; begin
 end $$;
 select set_config('request.jwt.claim.sub','76000000-0000-4000-8000-000000000002',true);
 do $$ begin
- if exists(select 1 from public.profile_links) or exists(select 1 from public.notification_settings) or exists(select 1 from public.feed_post_saves) or exists(select 1 from public.outfit_folder_entries) then raise exception 'cross-owner leak'; end if;
+ if exists(select 1 from public.outfit_folders) or exists(select 1 from public.profile_links) or exists(select 1 from public.notification_settings) or exists(select 1 from public.feed_post_saves) or exists(select 1 from public.outfit_folder_entries) then raise exception 'cross-owner leak'; end if;
 end $$;
 reset role;
 update public.feed_posts set deleted_at=now() where id='77000000-0000-4000-8000-000000000001';
