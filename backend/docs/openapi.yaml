@@ -6349,9 +6349,10 @@
               "type": "string",
               "format": "uuid"
             },
-            "minItems": 1,
+            "minItems": 0,
             "maxItems": 10,
-            "uniqueItems": true
+            "uniqueItems": true,
+            "description": "사진만 저장하면 빈 배열이다. 옷을 연결한 경우 1~10벌이다."
           },
           "saved_outfit_id": {
             "anyOf": [
@@ -6595,7 +6596,7 @@
                 "type": "null"
               }
             ],
-            "description": "purpose=ootd_photo로 검증된 내 업로드 ID. 기록당 1장, 업로드 1개는 한 번만 붙는다. PATCH에서 null이면 사진 제거."
+            "description": "purpose=ootd_photo로 검증된 내 업로드 ID. 기록당 1장, 업로드 1개는 한 번만 붙는다. PATCH에서 null이면 사진 제거. 의류가 없는 기록에서 사진을 지우려면 의류를 먼저 연결하거나 같은 요청에서 연결한다."
           },
           "weather_tag": {
             "$ref": "#/components/schemas/WeatherTag"
@@ -7146,9 +7147,10 @@
               "type": "string",
               "format": "uuid"
             },
-            "minItems": 1,
+            "minItems": 0,
             "maxItems": 10,
-            "uniqueItems": true
+            "uniqueItems": true,
+            "description": "사진만 저장하면 빈 배열이다. 옷을 연결한 경우 1~10벌이다."
           },
           "saved_outfit_id": {
             "anyOf": [
@@ -7241,7 +7243,31 @@
             "description": "Active aesthetic or null. PATCH omission preserves; null clears."
           }
         },
-        "description": "owned garment IDs 기반 서버 스냅샷 저장. saved_outfit_id/outfit_id 동시 non-null 금지. source ID는 출처일 뿐 날짜 없는 보관함을 변경하지 않음. 미래 worn 금지. 날씨의 날짜·지역을 서버 검증하고 불명확하면 null."
+        "description": "의류 없이 저장할 때는 garment_ids에 빈 배열을 보내고 본인이 업로드를 완료한 사진을 지정한다. 추천 코디나 저장한 코디는 지정할 수 없다. 사진만 있는 기록은 옷별 착용 횟수에 반영하지 않는다.",
+        "if": {
+          "properties": {
+            "garment_ids": {
+              "maxItems": 0
+            }
+          }
+        },
+        "then": {
+          "required": [
+            "photo_upload_id"
+          ],
+          "properties": {
+            "photo_upload_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "saved_outfit_id": {
+              "type": "null"
+            },
+            "outfit_id": {
+              "type": "null"
+            }
+          }
+        }
       },
       "FeedPostCreate": {
         "type": "object",
