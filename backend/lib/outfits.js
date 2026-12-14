@@ -172,7 +172,8 @@ async function projectOotd(client, userId, rows, d) {
         !(row.rating === null || Number.isInteger(row.rating) && row.rating >= 1 && row.rating <= 5) || !okNullableUuid(row.weather_snapshot_id) ||
         !(row.weather_tag === null || WEATHER_TAGS.has(row.weather_tag)) || !okNullableUuid(row.aesthetic_id) ||
         !Number.isInteger(row.version) || row.version < 1 || !okTimestamp(row.created_at) || row.visibility !== 'private' ||
-        !Array.isArray(row.item_snapshot) || row.item_snapshot.length < 1 || row.item_snapshot.length > 10 ||
+        !Array.isArray(row.item_snapshot) || row.item_snapshot.length > 10 ||
+        (!row.item_snapshot.length && (!row.photo_object_key || row.outfit_id || row.saved_outfit_id)) ||
         !(row.photo_object_key === null || typeof row.photo_object_key === 'string' &&
           row.photo_object_key.startsWith(`${userId.toLowerCase()}/ootd_photo/`))) return { error: failure(500, 'INTERNAL_ERROR', requestId) };
     const seen = new Set(); const snapshot = [];
@@ -270,7 +271,9 @@ function ootdBody(req, requestId, patch) {
   const allowed = new Set([...OOTD_FIELDS, ...(patch ? ['expected_version'] : [])]);
   if (!hasOnlyKeys(b, allowed) || (patch ? !Number.isInteger(b.expected_version) || b.expected_version < 1 || Object.keys(b).length < 2
     : !Object.hasOwn(b, 'worn_on') || !Object.hasOwn(b, 'garment_ids'))) return { error: validation(requestId) };
-  if (Object.hasOwn(b, 'worn_on') && !okDate(b.worn_on) || Object.hasOwn(b, 'garment_ids') && !okIds(b.garment_ids) ||
+  const photoOnly = !patch && Array.isArray(b.garment_ids) && b.garment_ids.length === 0 &&
+    typeof b.photo_upload_id === 'string' && b.saved_outfit_id == null && b.outfit_id == null;
+  if (Object.hasOwn(b, 'worn_on') && !okDate(b.worn_on) || Object.hasOwn(b, 'garment_ids') && !photoOnly && !okIds(b.garment_ids) ||
       Object.hasOwn(b, 'saved_outfit_id') && !okNullableUuid(b.saved_outfit_id) || Object.hasOwn(b, 'outfit_id') && !okNullableUuid(b.outfit_id) ||
       // 2026-10-10: records are worn only; planned stays readable for legacy rows but cannot be written.
       Object.hasOwn(b, 'wear_status') && b.wear_status !== 'worn' || Object.hasOwn(b, 'note') && !okNullableText(b.note) ||

@@ -148,3 +148,31 @@ test('OOTD create/patch carry the selected photo upload and reads return only a 
     { query: { ootdId } });
   assert.equal(foreign.statusCode, 500);
 });
+
+test('사진만 있는 기록은 빈 의류 목록과 함께 생성하고 목록과 상세에서 읽는다', async () => {
+  const path = userId + '/ootd_photo/' + topAssetId + '.jpg';
+  const request = async (url, options) => {
+    if (auth(url)) return auth(url);
+    if (String(url).includes('/rpc/create_my_ootd_with_photo')) {
+      assert.deepEqual(JSON.parse(options.body).p_garment_ids, []);
+      return response(200, { ootd_id: ootdId, replayed: false });
+    }
+    if (String(url).includes('/rest/v1/ootd_entries')) return response(200, [{ ...ootdRow, item_snapshot: [], saved_outfit_id: null, photo_object_key: path }]);
+    if (String(url).includes('/sign/ootd-private')) return response(200, [{ path, signedURL: '/object/sign/ootd-private/' + path + '?token=t' }]);
+    assert.fail('의류가 없을 때 추가 조회');
+  };
+  const body = { worn_on: '2026-10-01', garment_ids: [], photo_upload_id: topAssetId };
+  const options = { method: 'POST', headers: { 'idempotency-key': 'only-photo' }, body };
+  const created = await invoke(ootdCollection, request, options);
+  assert.equal(created.statusCode, 201);
+  assert.deepEqual(created.body.garment_ids, []);
+  assert.ok(created.body.photo.url);
+  const detail = await invoke(ootdItem, request, { query: { ootdId } });
+  assert.deepEqual(detail.body.item_snapshot, []);
+  const page = await invoke(ootdCollection, request, { query: { from: '2026-10-01', to: '2026-10-31' } });
+  assert.deepEqual(page.body.items[0].garment_ids, []);
+  for (const change of [{ photo_upload_id: null }, { saved_outfit_id: savedId }, { outfit_id: topId }]) {
+    const invalid = await invoke(ootdCollection, request, { ...options, body: { ...body, ...change } });
+    assert.equal(invalid.statusCode, 422);
+  }
+});
