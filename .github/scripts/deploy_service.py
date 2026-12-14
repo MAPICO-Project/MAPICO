@@ -27,6 +27,9 @@ TEAM_TEST = 'mafico-demo.vercel.app'
 CLI = shutil.which('vercel.cmd' if os.name == 'nt' else 'vercel')
 BACKEND = Path('backend').resolve()
 CODE = ('lib', 'api', 'deploy')
+# 함수 지역. DB(Supabase MAPICO)가 싱가포르(ap-southeast-1)에 있어서 같은 지역에 둔다(2026-12-14 측정: 서울에서 DB 왕복 약 0.1초).
+# 되돌리려면 'icn1'로 바꾼다. 운영 vercel.json의 다른 설정(client 정적 화면 등)은 그대로 둔다.
+REGION = 'sin1'
 PACKAGE = ('package.json', 'package-lock.json')
 
 
@@ -129,6 +132,10 @@ def assemble(package):
         shutil.copytree(BACKEND / name, package / name)
     for name in PACKAGE:
         shutil.copy2(BACKEND / name, package / name)
+    config_path = package / 'vercel.json'
+    config = json.loads(config_path.read_text(encoding='utf-8'))
+    config['regions'] = [REGION]
+    config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     meta = package / '.vercel'
     meta.mkdir(exist_ok=True)
     (meta / 'project.json').write_text(json.dumps({'orgId': ORG, 'projectId': PROJECT}))

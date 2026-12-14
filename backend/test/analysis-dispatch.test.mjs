@@ -146,3 +146,18 @@ test('the v1 callback key falls back to the AI team name AI_CALLBACK_HMAC_SECRET
   assert.equal(callbackV1Secret({ ...withoutV1, AI_CALLBACK_HMAC_SECRET: 'short' }), null);
   assert.equal(analyzeDispatchConfig(withoutV1), null);
 });
+
+test('AI v1 dispatch signs the source and creates every cutout upload URL at the same time', async () => {
+  const calls = []; const base = stub(calls); let inFlight = 0; let peak = 0;
+  const request = async (url, options) => {
+    if (!String(url).includes('/storage/v1/object/')) return base(url, options);
+    inFlight += 1; peak = Math.max(peak, inFlight);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    inFlight -= 1; return base(url, options);
+  };
+  const result = await dispatchAnalysisJob({ env, request, requestId, jobId, timeoutMs: 1000 });
+  assert.equal(result.job.status, 'running');
+  assert.ok(peak >= 2, `storage calls ran one by one (peak ${peak})`);
+  const sent = JSON.parse(calls.find(call => call.url === 'https://ai.example/v1/analyze').options.body);
+  assert.deepEqual(sent.items.map(item => item.path), items.map(item => item.object_key));
+});
