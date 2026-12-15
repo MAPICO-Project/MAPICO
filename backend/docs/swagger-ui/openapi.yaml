@@ -2530,6 +2530,81 @@
         ]
       }
     },
+    "/closet/gaps": {
+      "get": {
+        "operationId": "getClosetGaps",
+        "tags": [
+          "Statistics"
+        ],
+        "summary": "옷장 빈틈: 무엇이 없어서 코디·추천이 막히는지",
+        "description": "AI 서버 POST /v1/wardrobe/gaps 결과(2026-12-16). 옷장과 메인·보조 추구미로 계산한다. AI 설정이 없거나 실패하면 오류 대신 빈 목록이다. message는 화면에 그대로 보여 줄 수 있는 한국어 문장이다.",
+        "x-implementation-status": "implemented-local",
+        "responses": {
+          "200": {
+            "description": "빈틈 목록(없으면 빈 배열).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "gaps"
+                  ],
+                  "properties": {
+                    "gaps": {
+                      "type": "array",
+                      "maxItems": 20,
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "code",
+                          "message",
+                          "category"
+                        ],
+                        "properties": {
+                          "code": {
+                            "type": "string",
+                            "enum": [
+                              "no_base",
+                              "few_items",
+                              "no_heavy_outer",
+                              "no_long_sleeve",
+                              "style_category_empty"
+                            ]
+                          },
+                          "message": {
+                            "type": "string",
+                            "maxLength": 300
+                          },
+                          "category": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "description": "관련 대분류(few_items·style_category_empty). 없으면 null"
+                          }
+                        }
+                      }
+                    }
+                  }
+                },
+                "example": {
+                  "gaps": [
+                    {
+                      "code": "few_items",
+                      "message": "하의를 한 벌 더 등록하면 코디가 2개에서 4개로 늘어요",
+                      "category": "bottom"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
     "/me/onboarding": {
       "put": {
         "operationId": "saveOnboardingState",

@@ -34,9 +34,9 @@ function round3(value) { return Math.round(value * 1000) / 1000; }
 
 // 설정 확인: 두 값이 모두 있어야 AI를 부른다. 주소는 https만, 로컬 개발은 localhost http를 허용한다.
 // 추천은 AI_RECOMMEND_BASE_URL(추천 전용 CPU 서버)이 있으면 그 주소로 보낸다. 없으면 AI_SERVER_BASE_URL.
-export function aiServerUrl(env) {
+export function aiServerUrl(env, path = 'v1/recommend/daily') {
   const base = typeof env?.AI_RECOMMEND_BASE_URL === 'string' && env.AI_RECOMMEND_BASE_URL.trim() ? env.AI_RECOMMEND_BASE_URL : env?.AI_SERVER_BASE_URL;
-  return aiServerEndpoint({ ...env, AI_SERVER_BASE_URL: base }, 'v1/recommend/daily');
+  return aiServerEndpoint({ ...env, AI_SERVER_BASE_URL: base }, path);
 }
 // 분석 요청(lib/analysis-dispatch.js)도 같은 설정·검사를 쓴다.
 export function aiServerEndpoint(env, path) {
@@ -166,9 +166,8 @@ export function pickDailyResult(value, styleId) {
   return { sets: found.sets, reasons: found.reasons, review: REVIEW_STATES.has(value.review) ? value.review : 'failed' };
 }
 
-// POST /v1/recommend/daily. 결과: { data: {sets, reasons, review} } 또는 { fallback: '<원인>' }. 예외를 밖으로 던지지 않는다.
-export async function requestAiRecommendation({ env, request = fetch, payload, styleId, wardrobeIds, requestedCount, timeoutMs = AI_TIMEOUT_MS }) {
-  const url = aiServerUrl(env);
+// AI 서버에 JSON POST. 결과: { value: <파싱한 응답> } 또는 { fallback: '<원인>' }. 예외를 밖으로 던지지 않는다.
+async function postAi({ env, request, url, payload, timeoutMs }) {
   if (!url) return { fallback: 'not_configured' };
   const controller = new AbortController();
   let timer;
@@ -185,8 +184,14 @@ export async function requestAiRecommendation({ env, request = fetch, payload, s
     return { fallback: controller.signal.aborted ? 'timeout' : 'network' };
   } finally { cleanup(timer); deadline.catch(() => {}); }
   if (typeof text !== 'string' || Buffer.byteLength(text) > MAX_RESPONSE_BYTES) return { fallback: 'invalid_response' };
-  let parsed; try { parsed = JSON.parse(text); } catch { return { fallback: 'invalid_response' }; }
-  const picked = pickDailyResult(parsed, styleId);
+  try { return { value: JSON.parse(text) }; } catch { return { fallback: 'invalid_response' }; }
+}
+
+// POST /v1/recommend/daily. 결과: { data: {sets, reasons, review} } 또는 { fallback: '<원인>' }. 예외를 밖으로 던지지 않는다.
+export async function requestAiRecommendation({ env, request = fetch, payload, styleId, wardrobeIds, requestedCount, timeoutMs = AI_TIMEOUT_MS }) {
+  const posted = await postAi({ env, request, url: aiServerUrl(env), payload, timeoutMs });
+  if (posted.fallback) return posted;
+  const picked = pickDailyResult(posted.value, styleId);
   const result = picked && validateRecommendResult(picked, wardrobeIds, requestedCount);
   return result ? { data: { ...result, review: picked.review } } : { fallback: 'invalid_response' };
 }
@@ -218,4 +223,24 @@ export function outfitsFromAi(sets, rows, weather, review) {
     return { garment_ids: ordered, scores: { weather: weatherScore, tpo: null, aesthetic, harmony: round3(set.score) },
       reason_facts, explanation, explanation_source: 'template' };
   });
+}
+
+// 옷장 빈틈(AI POST /v1/wardrobe/gaps, 2026-12-16). 무엇이 없어서 코디·추천이 막히는지. 화면은 message를 그대로 보여 준다.
+const GAP_CODES = new Set(['no_base', 'few_items', 'no_heavy_outer', 'no_long_sleeve', 'style_category_empty']);
+export function validateGaps(value) {
+  if (!value || typeof value !== 'object' || !Array.isArray(value.gaps) || value.gaps.length > 20) return null;
+  const gaps = [];
+  for (const gap of value.gaps) {
+    if (!gap || typeof gap !== 'object' || !GAP_CODES.has(gap.code) || typeof gap.message !== 'string' ||
+        gap.message.length < 1 || gap.message.length > 300) return null;
+    gaps.push({ code: gap.code, message: gap.message, category: typeof gap.category === 'string' ? gap.category : null });
+  }
+  return gaps;
+}
+
+export async function requestAiGaps({ env, request = fetch, payload, timeoutMs = AI_TIMEOUT_MS }) {
+  const posted = await postAi({ env, request, url: aiServerUrl(env, 'v1/wardrobe/gaps'), payload, timeoutMs });
+  if (posted.fallback) return posted;
+  const gaps = validateGaps(posted.value);
+  return gaps ? { data: gaps } : { fallback: 'invalid_response' };
 }

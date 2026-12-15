@@ -7,7 +7,7 @@ import { readOotd } from './outfits.js';
 import { GARMENT_CATEGORIES, SUBCATEGORIES } from './taxonomy.js';
 import { currentWeatherSlot, regionCoordinates, resolveWeather, skyValue, weatherGrid } from './weather.js';
 import { AI_ENGINE_VERSION, AI_RULES_VERSION, AI_TIMEOUT_MS, aiServerUrl, buildRecommendRequest, mapAiReasons, outfitsFromAi,
-  requestAiRecommendation, styleSelection, wardrobeItem } from './ai-recommend.js';
+  requestAiGaps, requestAiRecommendation, styleSelection, wardrobeItem } from './ai-recommend.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -222,27 +222,35 @@ async function readRecommendation(client, internal, userId, recommendationId, re
     created_at: row.created_at, expires_at: row.expires_at, target_date: row.target_date } };
 }
 
+// AI에 보낼 추구미(style_id)와 옷별 추구미 점수. 추천과 옷장 빈틈이 같이 쓴다. 결과는 { styles, styleScores } 또는 { fallback }.
+async function aiStyleContext(auth, preferences, scores, selectedAestheticId) {
+  if (!selectedAestheticId || !preferences.length) return { fallback: 'no_aesthetic' };
+  const aestheticIds = [...new Set([...preferences.map(preference => preference.aesthetic_id),
+    ...scores.map(score => score.aesthetic_id.toLowerCase())])];
+  const catalog = await auth.client.select('aesthetics', [['select', 'id,style_id'], ['id', `in.(${aestheticIds.join(',')})`]]);
+  if (catalog.error || !Array.isArray(catalog.data)) return { fallback: 'style_lookup_failed' };
+  const styleIdByAesthetic = new Map(catalog.data.filter(row => UUID.test(row?.id) && Number.isInteger(row.style_id) && row.style_id >= 1 && row.style_id <= 7)
+    .map(row => [row.id.toLowerCase(), row.style_id]));
+  const styles = styleSelection(preferences, selectedAestheticId, styleIdByAesthetic);
+  if (!styles) return { fallback: 'unmapped_style' };
+  const styleScores = new Map();
+  for (const score of scores) {
+    const styleId = styleIdByAesthetic.get(score.aesthetic_id.toLowerCase()); if (styleId === undefined) continue;
+    const id = score.garment_id.toLowerCase(); if (!styleScores.has(id)) styleScores.set(id, []);
+    styleScores.get(id).push({ style_id: styleId, score: score.score });
+  }
+  return { styles, styleScores };
+}
+
 // AI 추천 준비·호출. 결과는 { data } 또는 { fallback: 원인 }이다. 이 함수의 실패는 사용자 오류가 되지 않는다.
 // 원인: insufficient_wardrobe(2벌 미만, 호출 안 함), no_aesthetic, style_lookup_failed, unmapped_style,
 //   timeout, network, http_<상태>, invalid_response.
 async function aiRecommendation({ auth, dependencies, rows, scores, preferences, selectedAestheticId, weather, requestedCount }) {
   const result = await (async () => {
     if (rows.length < MIN_GARMENTS) return { fallback: 'insufficient_wardrobe' };
-    if (!selectedAestheticId || !preferences.length) return { fallback: 'no_aesthetic' };
-    const aestheticIds = [...new Set([...preferences.map(preference => preference.aesthetic_id),
-      ...scores.map(score => score.aesthetic_id.toLowerCase())])];
-    const catalog = await auth.client.select('aesthetics', [['select', 'id,style_id'], ['id', `in.(${aestheticIds.join(',')})`]]);
-    if (catalog.error || !Array.isArray(catalog.data)) return { fallback: 'style_lookup_failed' };
-    const styleIdByAesthetic = new Map(catalog.data.filter(row => UUID.test(row?.id) && Number.isInteger(row.style_id) && row.style_id >= 1 && row.style_id <= 7)
-      .map(row => [row.id.toLowerCase(), row.style_id]));
-    const styles = styleSelection(preferences, selectedAestheticId, styleIdByAesthetic);
-    if (!styles) return { fallback: 'unmapped_style' };
-    const styleScores = new Map();
-    for (const score of scores) {
-      const styleId = styleIdByAesthetic.get(score.aesthetic_id.toLowerCase()); if (styleId === undefined) continue;
-      const id = score.garment_id.toLowerCase(); if (!styleScores.has(id)) styleScores.set(id, []);
-      styleScores.get(id).push({ style_id: styleId, score: score.score });
-    }
+    const context = await aiStyleContext(auth, preferences, scores, selectedAestheticId);
+    if (context.fallback) return context;
+    const { styles, styleScores } = context;
     const feedback = await auth.client.rpc('get_my_recommendation_wear_feedback', { p_garment_ids: rows.map(row => row.id) });
     if (feedback.error) {
       (dependencies.logger ?? console).warn(JSON.stringify({ event: 'recommendation_wear_feedback_unavailable', request_id: dependencies.requestId }));
@@ -376,4 +384,39 @@ export async function acceptRecommendation(req, dependencies) {
     return failure(500, 'INTERNAL_ERROR', dependencies.requestId);
   }
   return { status: 201, headers: baseHeaders(dependencies.requestId), body: entry };
+}
+
+// GET /closet/gaps (2026-12-16): 옷장 빈틈. AI POST /v1/wardrobe/gaps에 옷장과 메인·보조 추구미를 보낸다.
+// 화면의 보조 안내라서 AI 설정이 없거나 실패하면 오류 대신 빈 목록을 돌려준다(원인만 로그에 남긴다).
+export async function closetGaps(req, dependencies) {
+  const auth = await authenticatedUser(req, dependencies); if (auth.error) return auth.error;
+  const done = gaps => ({ status: 200, headers: baseHeaders(dependencies.requestId), body: { gaps } });
+  const skip = cause => {
+    (dependencies.logger ?? console).warn(JSON.stringify({ event: 'ai_gaps_unavailable', cause, request_id: dependencies.requestId }));
+    return done([]);
+  };
+  if (!aiServerUrl(dependencies.env, 'v1/wardrobe/gaps')) return done([]);
+  const preferencesResult = await auth.client.select('user_aesthetic_preferences', [['select', 'aesthetic_id,role'],
+    ['user_id', `eq.${auth.user.id}`], ['order', 'aesthetic_id.asc']]);
+  if (preferencesResult.error) return preferencesResult.error;
+  const preferences = (Array.isArray(preferencesResult.data) ? preferencesResult.data : [])
+    .filter(preference => UUID.test(preference?.aesthetic_id) && ['main', 'sub'].includes(preference.role))
+    .map(preference => ({ ...preference, aesthetic_id: preference.aesthetic_id.toLowerCase() }));
+  const garmentsResult = await recommendationGarments(auth, dependencies.requestId);
+  if (garmentsResult.error) return garmentsResult.error;
+  const rows = garmentsResult.data.slice(0, CANDIDATE_LIMIT);
+  const scoresResult = !rows.length ? { data: [] } : await auth.client.select('garment_aesthetic_scores', [
+    ['select', 'garment_id,aesthetic_id,score'], ['user_id', `eq.${auth.user.id}`],
+    ['garment_id', `in.(${rows.map(row => row.id).join(',')})`], ['order', 'garment_id.asc,aesthetic_id.asc']]);
+  if (scoresResult.error) return scoresResult.error;
+  const scores = (Array.isArray(scoresResult.data) ? scoresResult.data : []).filter(score => UUID.test(score?.garment_id) &&
+    UUID.test(score.aesthetic_id) && Number.isFinite(score.score) && score.score >= 0 && score.score <= 1);
+  const main = preferences.find(preference => preference.role === 'main')?.aesthetic_id ?? null;
+  const context = await aiStyleContext(auth, preferences, scores, main);
+  if (context.fallback) return skip(context.fallback);
+  const wardrobe = rows.map(row => wardrobeItem(row, context.styleScores.get(row.id.toLowerCase())));
+  const result = await requestAiGaps({ env: dependencies.env, request: dependencies.aiRequest ?? dependencies.request ?? fetch,
+    payload: { main_style_id: context.styles.main_style_id, sub_style_ids: context.styles.sub_style_ids, wardrobe },
+    timeoutMs: dependencies.aiTimeoutMs ?? AI_TIMEOUT_MS });
+  return result.fallback ? skip(result.fallback) : done(result.data);
 }
