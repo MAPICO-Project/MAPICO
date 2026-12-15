@@ -17,7 +17,7 @@
 
 - 기존 옷장·검수 기록의 `accessory / hat`은 `hat / null`로 옮긴다. 사용자가 세부 종류를 고른다. 기존 머플러는 `accessory / scarf`로 옮긴다.
 - 목록에서 빠진 소분류는 비운다. 확정 의류에는 이전 값을 `legacy_subcategory`에 보관한다. 초안에는 원본 예측값을 보관한다. 과거 게시물의 스냅샷은 게시 당시 분류를 표시한다.
-- AI v1 분석 결과의 `accessory / hat`은 모자 초안으로 받는다. AI v1 추천 요청에서는 비니를 포함한 모자 5종을 `accessory / hat`으로 보낸다. 제품 옷장에는 사용자가 선택한 소분류를 저장한다. [AI 분류표](https://github.com/My-Fit-Core/My-fit-core-ai/blob/develop/configs/categories.yaml)
+- AI v1 분석 결과의 `accessory / hat`은 모자 초안으로 받는다. AI v1 추천 요청에서는 모자를 `hat / 소분류`로 보낸다. 소분류를 고르기 전이면 `hat / null`로 보낸다. 제품 옷장에는 사용자가 선택한 소분류를 저장한다. [AI 분류표](https://github.com/My-Fit-Core/My-fit-core-ai/blob/develop/configs/categories.yaml)
 
 ## 이름 없는 비니 등록
 

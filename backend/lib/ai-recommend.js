@@ -59,11 +59,6 @@ export function wardrobeItem(row, styleScores, feedback) {
   if (Number.isSafeInteger(feedback?.wear_count) && feedback.wear_count >= 0) item.wear_count = feedback.wear_count;
   const subcategory = attributes.subcategory;
   item.subcategory = typeof subcategory === 'string' && SUBCATEGORIES[row.category]?.includes(subcategory) ? subcategory : null;
-  // 현재 AI 추천 계약은 모자를 accessory / hat으로 받는다.
-  if (row.category === 'hat') {
-    item.category = 'accessory';
-    item.subcategory = 'hat';
-  }
   item.style_scores = styleScores ?? [];
   if (['short', 'long'].includes(attributes.sleeve)) item.sleeve = attributes.sleeve;
   if (['oversized', 'regular', 'slim'].includes(attributes.fit)) item.fit = attributes.fit;

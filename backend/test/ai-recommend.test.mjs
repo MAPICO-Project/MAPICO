@@ -15,10 +15,13 @@ const topId = '66666666-6666-4666-8666-666666666661'; const bottomId = '66666666
 const dressId = '66666666-6666-4666-8666-666666666663'; const shoesId = '66666666-6666-4666-8666-666666666664';
 const coatId = '66666666-6666-4666-8666-666666666665';
 const secret = 'fixture-ai-shared-secret';
-test('AI v1 추천 요청에는 비니를 accessory / hat으로 보낸다', () => {
+test('AI v1 추천 요청에는 모자를 hat / 세부 종류 그대로 보낸다', () => {
   const item = wardrobeItem({ id: topId, category: 'hat', attributes: { subcategory: 'beanie' } }, []);
-  assert.equal(item.category, 'accessory');
-  assert.equal(item.subcategory, 'hat');
+  assert.equal(item.category, 'hat');
+  assert.equal(item.subcategory, 'beanie');
+  const unknown = wardrobeItem({ id: topId, category: 'hat', attributes: {} }, []);
+  assert.equal(unknown.category, 'hat');
+  assert.equal(unknown.subcategory, null);
 });
 const baseEnv = { SUPABASE_URL: 'https://abcdefghijklmnopqrst.supabase.co', SUPABASE_PUBLISHABLE_KEY: 'publishable-test',
   SUPABASE_SECRET_KEY: 'fixture-server-secret-key-long-enough' };
