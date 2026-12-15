@@ -252,7 +252,7 @@ async function aiRecommendation({ auth, dependencies, rows, scores, preferences,
       return wardrobeItem(row, styleScores.get(id), feedback.data?.[id]);
     });
     return requestAiRecommendation({ env: dependencies.env, request: dependencies.aiRequest ?? dependencies.request ?? fetch,
-      payload: buildRecommendRequest({ weather, styles, wardrobe }), wardrobeIds: new Set(wardrobe.map(item => item.item_id)),
+      payload: buildRecommendRequest({ weather, styles, wardrobe }), styleId: styles.main_style_id, wardrobeIds: new Set(wardrobe.map(item => item.item_id)),
       requestedCount, timeoutMs: dependencies.aiTimeoutMs ?? AI_TIMEOUT_MS });
   })();
   if (result.fallback) {
@@ -324,7 +324,7 @@ export async function createRecommendation(req, dependencies) {
   // 2026-12-02: AI 서버 설정이 있으면 AI 점수로 고른다. 실패하면 아래 규칙 엔진으로 대신하고 그 사실을 버전 칸에 남긴다.
   const ai = aiServerUrl(dependencies.env) ? await aiRecommendation({ auth, dependencies, rows: garmentsResult.data, scores: scoresResult.data,
     preferences, selectedAestheticId, weather: weatherResult.data, requestedCount: input.data.requested_count }) : null;
-  const baseOutfits = ai?.data ? outfitsFromAi(ai.data.sets, garmentsResult.data, weatherResult.data)
+  const baseOutfits = ai?.data ? outfitsFromAi(ai.data.sets, garmentsResult.data, weatherResult.data, ai.data.review)
     : combinations(garmentsResult.data, weatherResult.data, input.data.requested_count, aestheticByGarment);
   const outfits = baseOutfits
     .map(outfit => (selectedAestheticId ? { ...outfit, reason_facts: [...outfit.reason_facts, `selected_aesthetic:${selectedAestheticId}`] } : outfit));
@@ -334,7 +334,7 @@ export async function createRecommendation(req, dependencies) {
   const shortfall = shortfallReasons(outfits.length, input.data.requested_count, missing);
   if (ai?.fallback) shortfall.push(`ai_fallback:${ai.fallback}`);
   if (ai?.data) shortfall.push(...mapAiReasons(ai.data.reasons));
-  const engine = !ai ? {} : ai.data ? { p_engine_version: AI_ENGINE_VERSION, p_rules_version: AI_RULES_VERSION }
+  const engine = !ai ? {} : ai.data ? { p_engine_version: AI_ENGINE_VERSION, p_rules_version: `${AI_RULES_VERSION};review=${ai.data.review}` }
     : { p_engine_version: `${ENGINE_VERSION}:ai-fallback`, p_rules_version: `${RULES_VERSION};ai=${ai.fallback}` };
   const storedOutfits = outfits.map((outfit, index) => ({ rank: index + 1, scores: outfit.scores,
     reason_facts: outfit.reason_facts, explanation: outfit.explanation, explanation_source: outfit.explanation_source,

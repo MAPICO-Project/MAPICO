@@ -39,8 +39,12 @@ const weatherRow = { id: snapshotId, source: 'kma_short_term', issued_at: '2026-
 function response(status, body) {
   return { status, headers: { get: () => null }, async json() { return body; }, async text() { return typeof body === 'string' ? body : JSON.stringify(body); } };
 }
+// AI /v1/recommend/daily 응답. 고른 칩(메인, style_id 3)의 결과만 쓰인다
+function daily(styleResult, review = 'skipped') {
+  return response(200, { results: [{ style_id: 3, ...styleResult }], review, llm_tokens: null });
+}
 function scenario({ env = aiEnv, ai, preferences, aesthetics, requestedCount = 3, aiTimeoutMs, feedbackStatus = 200,
-  closet = garments, failCategory } = {}) {
+  closet = garments, failCategory, chip } = {}) {
   const captured = { aiCalls: [], logs: [], queries: [] };
   const request = async (url, options) => {
     const value = String(url);
@@ -94,7 +98,7 @@ function scenario({ env = aiEnv, ai, preferences, aesthetics, requestedCount = 3
   };
   const logger = { warn: line => captured.logs.push(JSON.parse(line)) };
   const invoke = (method = 'POST') => { const out = { headers: {} };
-    const req = { method: 'POST', query: {}, body: { location: { lat: 37.45, lon: 127.12 }, requested_count: requestedCount },
+    const req = { method: 'POST', query: {}, body: { location: { lat: 37.45, lon: 127.12 }, requested_count: requestedCount, ...(chip && { aesthetic_id: chip }) },
       headers: { authorization: 'Bearer header.payload.signature', 'content-type': 'application/json', 'idempotency-key': 'ai-recommend-1' } };
     const res = { setHeader(k, v) { out.headers[k] = v; }, status(v) { out.statusCode = v; return this; }, json(v) { out.body = v; return out; }, end() { return out; } };
     const handler = method === 'GET' ? getRecommendation : createRecommendation;
@@ -104,17 +108,43 @@ function scenario({ env = aiEnv, ai, preferences, aesthetics, requestedCount = 3
   return { captured, invoke };
 }
 
+test('AI /daily: 칩과 상관없이 추구미 순서를 고정하고, 고른 칩의 결과만 쓰며, LLM 검수 적용을 남긴다', async () => {
+  const results = [{ style_id: 3, sets: [{ item_ids: [topId, bottomId], score: 0.8 }], reasons: [] },
+    { style_id: 5, sets: [{ item_ids: [dressId, coatId], score: 0.6 }], reasons: ['repeated_across_styles', 'fewer_than_requested'] }];
+  const { captured, invoke } = scenario({ chip: subAesthetic, ai: () => response(200, { results, review: 'applied', llm_tokens: 900 }) });
+  const result = await invoke();
+  assert.equal(result.statusCode, 201);
+  assert.deepEqual(captured.aiCalls[0].body.style_ids, [3, 5, 7], '보조 칩을 골라도 메인부터 같은 순서');
+  assert.deepEqual(captured.store.p_outfits[0].items.map(item => item.garment_id), [dressId, coatId]);
+  assert.ok(captured.store.p_outfits[0].reason_facts.includes('llm_review:applied'));
+  assert.match(captured.store.p_outfits[0].explanation, /한 번 더 검토했습니다/);
+  assert.equal(captured.store.p_rules_version, 'my-fit-core-ai-api-v1;review=applied');
+  assert.ok(captured.store.p_shortfall_reasons.includes('repeated_across_styles'));
+});
+
+for (const [name, body] of [
+  ['고른 추구미 결과 없음', { results: [{ style_id: 5, sets: [{ item_ids: [topId, bottomId], score: 0.8 }] }], review: 'skipped' }],
+  ['고른 추구미 세트 0개', { results: [{ style_id: 3, sets: [], reasons: ['fewer_than_requested'] }], review: 'skipped' }],
+  ['예전 /v1/recommend 형식', { sets: [{ item_ids: [topId, bottomId], score: 0.8 }], reasons: [] }]
+]) {
+  test(`AI /daily ${name} → 예비 추천`, async () => {
+    const { captured, invoke } = scenario({ ai: () => response(200, body) });
+    assert.equal((await invoke()).statusCode, 201);
+    assert.equal(captured.store.p_rules_version, 'weather-category-aesthetic-g10-v1;ai=invalid_response');
+  });
+}
+
 test('착용 이력 조회가 실패해도 AI 추천을 계속한다', async () => {
-  const { captured, invoke } = scenario({ feedbackStatus: 503, ai: () => response(200, {
+  const { captured, invoke } = scenario({ feedbackStatus: 503, ai: () => daily({
     sets: [{ item_ids: [topId, bottomId], score: 0.7 }], reasons: []
   }) });
   assert.equal((await invoke()).statusCode, 201);
   assert.ok(captured.aiCalls[0].body.wardrobe.every(item => !('rating' in item) && !('wear_count' in item)));
-  assert.equal(captured.store.p_engine_version, 'ai-server-recommend-v1');
+  assert.equal(captured.store.p_engine_version, 'ai-server-daily-v1');
 });
 
 test('AI success: request is built from wardrobe, weather and styles; result is validated, capped and stored with the AI engine', async () => {
-  const { captured, invoke } = scenario({ requestedCount: 2, ai: async () => response(200, { sets: [
+  const { captured, invoke } = scenario({ requestedCount: 2, ai: async () => daily({ sets: [
     { item_ids: [topId, bottomId, coatId, shoesId], score: 0.71, aesthetic_score: 0.82, weather_score: 0.6, warmth: 6,
       slots: { top: topId, bottom: bottomId, outerwear: coatId, shoes: shoesId } },
     { item_ids: [dressId.toUpperCase(), coatId], score: 0.65 },
@@ -124,11 +154,11 @@ test('AI success: request is built from wardrobe, weather and styles; result is 
   assert.equal(captured.aiCalls.length, 1);
   const call = captured.aiCalls[0];
   assert.deepEqual(captured.feedbackIds, garments.map(row => row.id));
-  assert.equal(call.url, 'https://ai.example.test/v1/recommend');
+  assert.equal(call.url, 'https://ai.example.test/v1/recommend/daily');
   assert.equal(call.options.headers['X-AI-Server-Secret'], secret);
   assert.equal(call.options.method, 'POST');
   assert.deepEqual(call.body.weather, { temperature: 8.5, feels_like: 6, precipitation_type: 'rain', humidity: 45, wind_speed: null, precipitation_prob: 70 });
-  assert.equal(call.body.main_style_id, 3); assert.deepEqual(call.body.sub_style_ids, [5, 7]);
+  assert.deepEqual(call.body.style_ids, [3, 5, 7]); assert.equal('main_style_id' in call.body, false);
   assert.deepEqual(call.body.wardrobe[0], { item_id: topId, category: 'top', subcategory: 'knit', rating: 4.2, wear_count: 7,
     style_scores: [{ style_id: 3, score: 0.82 }, { style_id: 5, score: 0.41 }], sleeve: 'long', fit: 'oversized', off_shoulder: true, material: 'knit', warmth: 'warm' });
   assert.deepEqual(call.body.wardrobe[2], { item_id: dressId, category: 'dress', subcategory: 'mini_dress', wear_count: 0, style_scores: [{ style_id: 7, score: 0.7 }], sleeve: 'short' });
@@ -136,7 +166,7 @@ test('AI success: request is built from wardrobe, weather and styles; result is 
   assert.equal(JSON.stringify(call.body).includes('private name'), false, 'user-entered names are not sent');
   assert.match(captured.aestheticsUrl, /select=id%2Cstyle_id/);
   const store = captured.store;
-  assert.equal(store.p_engine_version, 'ai-server-recommend-v1'); assert.equal(store.p_rules_version, 'my-fit-core-ai-api-v1');
+  assert.equal(store.p_engine_version, 'ai-server-daily-v1'); assert.equal(store.p_rules_version, 'my-fit-core-ai-api-v1;review=skipped');
   assert.equal(store.p_outfits.length, 2, 'capped to requested_count');
   assert.deepEqual(store.p_outfits[0].items.map(item => item.garment_id), [topId, bottomId, coatId, shoesId]);
   assert.deepEqual(store.p_outfits[0].scores, { weather: 0.6, tpo: null, aesthetic: 0.82, harmony: 0.71 });
@@ -148,18 +178,18 @@ test('AI success: request is built from wardrobe, weather and styles; result is 
   assert.deepEqual(store.p_outfits[1].scores, { weather: 0.65, tpo: null, aesthetic: 0.65, harmony: 0.65 });
   assert.match(store.p_outfits[1].explanation, /종합 점수는 65점/);
   assert.deepEqual(store.p_shortfall_reasons, ['diversity_relaxed', 'garments_skipped_unknown_subcategory']);
-  assert.equal(result.body.engine_version, 'ai-server-recommend-v1');
+  assert.equal(result.body.engine_version, 'ai-server-daily-v1');
   assert.equal(captured.logs.length, 0);
   assert.equal(JSON.stringify(result.body).includes(secret), false);
 });
 
 for (const [name, options, cause] of [
   ['timeout', { aiTimeoutMs: 30, ai: options => new Promise((_, reject) => options.signal.addEventListener('abort', () => reject(new Error('aborted')))) }, 'timeout'],
-  ['foreign item id', { ai: async () => response(200, { sets: [{ item_ids: [topId, '77777777-7777-4777-8777-777777777777'], score: 0.9 }], reasons: [] }) }, 'invalid_response'],
+  ['foreign item id', { ai: async () => daily({ sets: [{ item_ids: [topId, '77777777-7777-4777-8777-777777777777'], score: 0.9 }], reasons: [] }) }, 'invalid_response'],
   ['422 no base outfit', { ai: async () => response(422, { detail: '옷장에 추천 가능한 조합이 없습니다.' }) }, 'http_422'],
   ['server error', { ai: async () => response(503, {}) }, 'http_503'],
   ['network error', { ai: async () => { throw new Error('ECONNREFUSED'); } }, 'network'],
-  ['score out of range', { ai: async () => response(200, { sets: [{ item_ids: [topId, bottomId], score: 1.4 }] }) }, 'invalid_response'],
+  ['score out of range', { ai: async () => daily({ sets: [{ item_ids: [topId, bottomId], score: 1.4 }] }) }, 'invalid_response'],
   ['not json', { ai: async () => response(200, 'not json') }, 'invalid_response'],
   ['main style without style_id', { ai: async () => assert.fail('AI must not be called'), aesthetics: [{ id: mainAesthetic, style_id: null }] }, 'unmapped_style']
 ]) {
@@ -193,7 +223,7 @@ test('AI env missing: no AI call, no engine override, existing deterministic beh
 
 for (const [reason, ai] of [
   ['ai_fallback:http_422', () => response(422, { detail: '내부 오류 본문' })],
-  ['cold_rules_relaxed', () => response(200, { sets: [{ item_ids: [topId, bottomId], score: 0.55 }],
+  ['cold_rules_relaxed', () => daily({ sets: [{ item_ids: [topId, bottomId], score: 0.55 }],
     reasons: ['cold_rules_relaxed', 'cold_rules_relaxed', 'unknown', 'constructor'] })]
 ]) {
   test(`생성·재시도·재조회에서 ${reason} 사유를 한 번만 전달한다`, async () => {
@@ -219,11 +249,11 @@ function tops(n) {
 for (const count of [100, 101]) {
   test(`옷 ${count}벌 중 마지막 하의를 추천하고 후보는 100벌로 제한한다`, async () => {
     const closet = [...tops(count - 1), garments[1]];
-    const { captured, invoke } = scenario({ closet, ai: () => response(200, {
+    const { captured, invoke } = scenario({ closet, ai: () => daily({
       sets: [{ item_ids: [closet[0].id, bottomId], score: 0.8 }]
     }) });
     const { body } = await invoke();
-    assert.equal(body.engine_version, 'ai-server-recommend-v1');
+    assert.equal(body.engine_version, 'ai-server-daily-v1');
     assert.ok(!body.missing_categories.includes('bottom'));
     assert.equal(new Set(captured.feedbackIds).size, 100);
     assert.equal(captured.feedbackIds.length, 100);
@@ -289,19 +319,19 @@ test('response validation is strict about sets, ids, duplicates and optional fie
 test('style selection: chip first, remaining preferences as subs (main first), at most two, unmapped skipped', () => {
   const map = new Map([[mainAesthetic, 3], [subAesthetic, 5], [thirdAesthetic, 7]]);
   const preferences = [{ aesthetic_id: thirdAesthetic, role: 'sub' }, { aesthetic_id: subAesthetic, role: 'sub' }, { aesthetic_id: mainAesthetic, role: 'main' }];
-  assert.deepEqual(styleSelection(preferences, mainAesthetic, map), { main_style_id: 3, sub_style_ids: [5, 7] });
-  assert.deepEqual(styleSelection(preferences, thirdAesthetic, map), { main_style_id: 7, sub_style_ids: [3, 5] });
-  assert.deepEqual(styleSelection(preferences, mainAesthetic, new Map([[mainAesthetic, 3], [thirdAesthetic, 7]])), { main_style_id: 3, sub_style_ids: [7] });
+  assert.deepEqual(styleSelection(preferences, mainAesthetic, map), { main_style_id: 3, sub_style_ids: [5, 7], order: [3, 5, 7] });
+  assert.deepEqual(styleSelection(preferences, thirdAesthetic, map), { main_style_id: 7, sub_style_ids: [3, 5], order: [3, 5, 7] });
+  assert.deepEqual(styleSelection(preferences, mainAesthetic, new Map([[mainAesthetic, 3], [thirdAesthetic, 7]])), { main_style_id: 3, sub_style_ids: [7], order: [3, 7] });
   assert.equal(styleSelection(preferences, mainAesthetic, new Map()), null);
   assert.equal(weatherInput({ temperature_c: 20, precipitation_type: 'unknown', humidity: 120 }).precipitation_type, null);
   assert.equal(weatherInput({ temperature_c: 20, precipitation_type: 'unknown', humidity: 120 }).humidity, null);
-  assert.equal(aiServerUrl({ AI_SERVER_BASE_URL: 'http://localhost:8000', AI_SERVER_SECRET: 's' }).href, 'http://localhost:8000/v1/recommend');
+  assert.equal(aiServerUrl({ AI_SERVER_BASE_URL: 'http://localhost:8000', AI_SERVER_SECRET: 's' }).href, 'http://localhost:8000/v1/recommend/daily');
   assert.equal(aiServerUrl({ AI_SERVER_BASE_URL: 'https://user:pw@ai.example.test', AI_SERVER_SECRET: 's' }), null);
   // 추천 전용 서버 주소가 있으면 그쪽으로 보낸다. 비어 있으면 기존 주소
   assert.equal(aiServerUrl({ AI_SERVER_BASE_URL: 'https://gpu.example.test', AI_RECOMMEND_BASE_URL: 'https://cpu.example.test',
-    AI_SERVER_SECRET: 's' }).href, 'https://cpu.example.test/v1/recommend');
+    AI_SERVER_SECRET: 's' }).href, 'https://cpu.example.test/v1/recommend/daily');
   assert.equal(aiServerUrl({ AI_SERVER_BASE_URL: 'https://gpu.example.test', AI_RECOMMEND_BASE_URL: ' ', AI_SERVER_SECRET: 's' }).href,
-    'https://gpu.example.test/v1/recommend');
+    'https://gpu.example.test/v1/recommend/daily');
 });
 
 test('deterministic fallback does not repeat the best-scoring garment in every set', () => {
