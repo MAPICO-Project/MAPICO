@@ -117,7 +117,7 @@ test('AI /daily: 칩과 상관없이 추구미 순서를 고정하고, 고른 �
   assert.deepEqual(captured.aiCalls[0].body.style_ids, [3, 5, 7], '보조 칩을 골라도 메인부터 같은 순서');
   assert.deepEqual(captured.store.p_outfits[0].items.map(item => item.garment_id), [dressId, coatId]);
   assert.ok(captured.store.p_outfits[0].reason_facts.includes('llm_review:applied'));
-  assert.match(captured.store.p_outfits[0].explanation, /한 번 더 검토했습니다/);
+  assert.doesNotMatch(captured.store.p_outfits[0].explanation, /검토/);
   assert.equal(captured.store.p_rules_version, 'my-fit-core-ai-api-v1;review=applied');
   assert.ok(captured.store.p_shortfall_reasons.includes('repeated_across_styles'));
 });

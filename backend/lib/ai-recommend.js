@@ -217,9 +217,8 @@ export function outfitsFromAi(sets, rows, weather, review) {
       : `선택한 추구미와 현재 ${BAND_LABELS[band]} 날씨를 함께 반영해 고른 코디입니다. 종합 점수는 ${percent(set.score)}점입니다.`;
     if (set.warmth !== undefined) explanation += ` 코디 따뜻함은 ${round3(set.warmth)}단계로 계산했습니다.`;
     if (wet) explanation += ' 비나 눈 예보를 반영했습니다.';
-    // 2차 LLM 검수(AI /daily)가 적용된 결과면 그 사실을 남긴다. 적용되지 않으면 1차 규칙 결과 그대로다
+    // 2차 LLM 검수(AI /daily) 결과는 reason_facts에만 남긴다. 설명 문장은 바꾸지 않는다(2026-12-16 사용자)
     if (review) reason_facts.push(`llm_review:${review}`);
-    if (review === 'applied') explanation += ' AI가 날씨와 코디 상식에 맞는지 한 번 더 검토했습니다.';
     return { garment_ids: ordered, scores: { weather: weatherScore, tpo: null, aesthetic, harmony: round3(set.score) },
       reason_facts, explanation, explanation_source: 'template' };
   });
