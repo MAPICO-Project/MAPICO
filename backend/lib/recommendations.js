@@ -144,8 +144,20 @@ export function combinations(rows, weather, count, aestheticByGarment) {
       tpo: null, aesthetic, harmony: garment_ids.length > 1 ? 0.8 : 0.6 }, reason_facts,
       explanation: '선택한 추구미와 현재 날씨 구간을 기준으로 내 옷장 아이템을 조합한 코디입니다.', explanation_source: 'template' });
   }
-  return candidates.sort((a, b) => b.scores.aesthetic - a.scores.aesthetic ||
-    a.garment_ids.join(':').localeCompare(b.garment_ids.join(':'))).slice(0, count);
+  const order = (a, b) => b.scores.aesthetic - a.scores.aesthetic || a.garment_ids.join(':').localeCompare(b.garment_ids.join(':'));
+  candidates.sort(order);
+  // 세트끼리 같은 옷이 겹치지 않는 조합부터 고른다. 못 채우면 겹치는 옷 수를 1개씩 늘린다(2026-12-16).
+  // 점수순으로만 고르면 점수가 가장 높은 옷이 모든 세트에 들어간다.
+  const picked = [];
+  for (const maxShared of [0, 1, Infinity]) {
+    for (const candidate of candidates) {
+      if (picked.length >= count) break;
+      if (picked.includes(candidate)) continue;
+      const shared = Math.max(0, ...picked.map(set => set.garment_ids.filter(id => candidate.garment_ids.includes(id)).length));
+      if (shared <= maxShared) picked.push(candidate);
+    }
+  }
+  return picked.sort(order);
 }
 // 사유 코드: insufficient_wardrobe(2벌 미만이거나 2개 이상 옷으로 된 조합을 하나도 못 만듦, 추천 0개), missing_category:<카테고리>(부족 부위),
 // requested_count_not_reached(요청 수 미만). missing_complete_base_outfit은 구 규칙의 저장 행에만 남는다.

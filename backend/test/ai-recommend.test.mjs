@@ -297,6 +297,23 @@ test('style selection: chip first, remaining preferences as subs (main first), a
   assert.equal(weatherInput({ temperature_c: 20, precipitation_type: 'unknown', humidity: 120 }).humidity, null);
   assert.equal(aiServerUrl({ AI_SERVER_BASE_URL: 'http://localhost:8000', AI_SERVER_SECRET: 's' }).href, 'http://localhost:8000/v1/recommend');
   assert.equal(aiServerUrl({ AI_SERVER_BASE_URL: 'https://user:pw@ai.example.test', AI_SERVER_SECRET: 's' }), null);
+  // 추천 전용 서버 주소가 있으면 그쪽으로 보낸다. 비어 있으면 기존 주소
+  assert.equal(aiServerUrl({ AI_SERVER_BASE_URL: 'https://gpu.example.test', AI_RECOMMEND_BASE_URL: 'https://cpu.example.test',
+    AI_SERVER_SECRET: 's' }).href, 'https://cpu.example.test/v1/recommend');
+  assert.equal(aiServerUrl({ AI_SERVER_BASE_URL: 'https://gpu.example.test', AI_RECOMMEND_BASE_URL: ' ', AI_SERVER_SECRET: 's' }).href,
+    'https://gpu.example.test/v1/recommend');
+});
+
+test('deterministic fallback does not repeat the best-scoring garment in every set', () => {
+  const id = n => `00000000-0000-4000-8000-00000000000${n}`;
+  const rows = [1, 2, 3].map(n => ({ id: id(n), category: 'top' })).concat([4, 5, 6].map(n => ({ id: id(n), category: 'bottom' })));
+  // 4번 하의 점수가 가장 높다. 점수순으로만 고르면 3세트 모두 4번이 들어간다
+  const scores = new Map([[id(1), 0.6], [id(2), 0.5], [id(3), 0.4], [id(4), 0.9], [id(5), 0.3], [id(6), 0.2]]);
+  const outfits = combinations(rows, { temperature_c: 22, precipitation_type: 'none' }, 3, scores);
+  assert.equal(outfits.length, 3);
+  const used = outfits.flatMap(outfit => outfit.garment_ids);
+  assert.equal(new Set(used).size, used.length, 'no garment is shared between sets');
+  assert.ok(outfits[0].garment_ids.includes(id(4)), 'the best set still comes first');
 });
 
 test('deterministic fallback builds outfits from a dress-only wardrobe and does not report top/bottom missing', () => {

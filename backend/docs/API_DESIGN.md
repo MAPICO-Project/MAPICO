@@ -34,7 +34,7 @@
 - `GarmentCategory`에 `dress`(원피스)를 추가해 7종이다. 의류·초안·피드 연결 스냅샷·따라입기 매칭이 같은 목록을 쓴다.
 - 소분류는 대분류마다 고정 목록(`GarmentSubcategory`)이다. 목록 밖 값과 다른 대분류의 값은 422다. 대분류만 바꾸고 기존 소분류가 새 목록 밖이면 서버가 null로 비운다. `GET /garments?category=&subcategory=` 필터는 모든 대분류에서 쓴다(category 필수). 액세서리는 디자인 7종과 AI의 scarf를 합친 8종이다(확인 대기).
 - 의류·초안의 `attributes`에 `warmth`(thin·normal·warm·null, 생략은 유지, null은 제거)를 추가했다. 응답에는 항상 들어 있다. 소매·소재·핏·오프숄더는 AI 추천에만 쓰는 숨은 속성이라 응답에 넣지 않는다.
-- `POST /recommendations`는 서버 환경변수 `AI_SERVER_BASE_URL`·`AI_SERVER_SECRET`이 있으면 AI 서버 `POST /v1/recommend`를 4초 제한으로 부른다. 메인 추구미는 고른 Chip(없으면 메인), 보조는 나머지 선호 최대 2개다. 응답의 옷 id가 보낸 옷장 밖이거나 형식이 틀리면 결과 전체를 버린다. 설정이 없거나 실패하면 규칙 엔진으로 추천하고 오류를 내지 않는다. 결과 응답 모양은 같다. `engine_version`·`rules_version`이 실제 엔진과 대체 원인을 알려 준다. AI 세트별 점수 내역이 있으면 `scores`와 설명 문장에 쓴다. 규칙 엔진도 원피스를 뼈대로 쓴다.
+- `POST /recommendations`는 서버 환경변수 `AI_SERVER_BASE_URL`·`AI_SERVER_SECRET`이 있으면 AI 서버 `POST /v1/recommend`를 10초 제한으로 부른다. `AI_RECOMMEND_BASE_URL`(추천 전용 서버)이 있으면 그 주소로 부른다. 메인 추구미는 고른 Chip(없으면 메인), 보조는 나머지 선호 최대 2개다. 응답의 옷 id가 보낸 옷장 밖이거나 형식이 틀리면 결과 전체를 버린다. 설정이 없거나 실패하면 규칙 엔진으로 추천하고 오류를 내지 않는다. 결과 응답 모양은 같다. `engine_version`·`rules_version`이 실제 엔진과 대체 원인을 알려 준다. AI 세트별 점수 내역이 있으면 `scores`와 설명 문장에 쓴다. 규칙 엔진도 원피스를 뼈대로 쓴다. 규칙 엔진은 세트끼리 같은 옷이 겹치지 않는 조합부터 고르고, 못 채우면 겹침을 허용한다.
 - 분석 callback 계약(인증 헤더·필드)은 이번에 바꾸지 않았다. callback이 `dress`를 받으면 이제 그대로 category로 저장한다.
 
 2026-11-17 R7 반영: OOTD·피드 계약에 이어 폴더, 게시물 저장, 알림 설정, SNS 링크, 액세서리 필터, 따라입기 출처, 빈티지 레이어드 이름을 로컬 구현했다. 진단은 이미지 세트 대기로 제외했다. 원격 DB 적용·배포·실제 연동은 수행하지 않았다. Q2의 날씨 선택 UI 확정과 API 계약은 별개다.

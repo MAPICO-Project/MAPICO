@@ -6,7 +6,8 @@ import { SUBCATEGORIES, WARMTH_LEVELS } from './taxonomy.js';
 
 export const AI_ENGINE_VERSION = 'ai-server-recommend-v1';
 export const AI_RULES_VERSION = 'my-fit-core-ai-api-v1';
-export const AI_TIMEOUT_MS = 4000;
+// AI 추천 서버가 꺼져 있다 켜지면 약 5초가 걸린다(추천 전용 CPU 서버, 2026-12-16). 그 안에 답을 받게 10초를 기다린다.
+export const AI_TIMEOUT_MS = 10000;
 const SECRET_HEADER = 'X-AI-Server-Secret';
 const MAX_RESPONSE_BYTES = 262144;
 const MAX_SUB_STYLES = 2;
@@ -27,7 +28,11 @@ function unitScore(value) { return finite(value) && value >= 0 && value <= 1; }
 function round3(value) { return Math.round(value * 1000) / 1000; }
 
 // 설정 확인: 두 값이 모두 있어야 AI를 부른다. 주소는 https만, 로컬 개발은 localhost http를 허용한다.
-export function aiServerUrl(env) { return aiServerEndpoint(env, 'v1/recommend'); }
+// 추천은 AI_RECOMMEND_BASE_URL(추천 전용 CPU 서버)이 있으면 그 주소로 보낸다. 없으면 AI_SERVER_BASE_URL.
+export function aiServerUrl(env) {
+  const base = typeof env?.AI_RECOMMEND_BASE_URL === 'string' && env.AI_RECOMMEND_BASE_URL.trim() ? env.AI_RECOMMEND_BASE_URL : env?.AI_SERVER_BASE_URL;
+  return aiServerEndpoint({ ...env, AI_SERVER_BASE_URL: base }, 'v1/recommend');
+}
 // 분석 요청(lib/analysis-dispatch.js)도 같은 설정·검사를 쓴다.
 export function aiServerEndpoint(env, path) {
   const base = env?.AI_SERVER_BASE_URL; const secret = env?.AI_SERVER_SECRET;
