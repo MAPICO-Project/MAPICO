@@ -916,7 +916,7 @@
             "$ref": "#/components/responses/Unavailable"
           }
         },
-        "description": "원본 예측은 내부 보존. UI DTO에는 카테고리·하위분류·비고만 노출. 색상/추구미 편집 제외.",
+        "description": "검수 화면은 각 옷의 predicted_attributes.category_candidates에서 앞의 최대 3개를 AI 추천으로 표시한다. 선택할 수 있는 후보가 없으면 빈 배열을 반환한다. 현재 선택은 current_attributes에 있다. 하의에는 midi_skirt, 원피스에는 midi_dress를 선택할 수 있다.",
         "x-implementation-status": "implemented-local"
       }
     },
@@ -927,6 +927,7 @@
           "Ingestion"
         ],
         "summary": "예측 원본을 보존하고 draft 수정",
+        "description": "분류를 바꿀 때는 expected_version과 attributes.category, attributes.subcategory를 보낸다. 수정 결과는 current_attributes에 있다. predicted_attributes.category_candidates는 원래 AI 후보를 유지한다.",
         "parameters": [
           {
             "$ref": "#/components/parameters/DraftId"
@@ -5478,7 +5479,8 @@
             "type": "object",
             "additionalProperties": false,
             "required": [
-              "category"
+              "category",
+              "category_candidates"
             ],
             "properties": {
               "category": {
@@ -5502,6 +5504,41 @@
                     "type": "null"
                   }
                 ]
+              },
+              "category_candidates": {
+                "type": "array",
+                "maxItems": 5,
+                "description": "백엔드는 현재 분류표에 있는 후보를 AI가 보낸 순서대로 최대 5개 반환한다. 현재 AI는 최대 3개를 보낸다. 검수 화면은 점수로 다시 정렬하지 않고 앞에서 최대 3개를 표시한다. 후보가 없으면 빈 배열을 반환한다.",
+                "examples": [
+                  [
+                    { "category": "bottom", "subcategory": "midi_skirt", "score": 0.61 },
+                    { "category": "bottom", "subcategory": "long_skirt", "score": 0.25 },
+                    { "category": "bottom", "subcategory": "mini_skirt", "score": 0.14 }
+                  ],
+                  []
+                ],
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "category",
+                    "subcategory",
+                    "score"
+                  ],
+                  "properties": {
+                    "category": {
+                      "$ref": "#/components/schemas/GarmentCategory"
+                    },
+                    "subcategory": {
+                      "$ref": "#/components/schemas/GarmentSubcategory"
+                    },
+                    "score": {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 1
+                    }
+                  }
+                }
               }
             }
           },
@@ -9693,7 +9730,7 @@
       },
       "GarmentSubcategory": {
         "type": "string",
-        "description": "제품 소분류 36종. top = tshirt, shirt, blouse, knit, hoodie, sweatshirt, sleeveless. bottom = jeans, slacks, shorts, mini_skirt, long_skirt. dress = mini_dress, long_dress. outerwear = jacket, blazer, coat, cardigan, padding. shoes = sneakers, flats, loafers, heels, boots, sandals. bag = shoulder_bag, tote_bag, backpack, crossbody_bag. hat = baseball_cap, bucket_hat, beanie, beret, wide_brim_hat. accessory = scarf, jewelry",
+        "description": "제품 소분류 38종. top = tshirt, shirt, blouse, knit, hoodie, sweatshirt, sleeveless. bottom = jeans, slacks, shorts, mini_skirt, midi_skirt, long_skirt. dress = mini_dress, midi_dress, long_dress. outerwear = jacket, blazer, coat, cardigan, padding. shoes = sneakers, flats, loafers, heels, boots, sandals. bag = shoulder_bag, tote_bag, backpack, crossbody_bag. hat = baseball_cap, bucket_hat, beanie, beret, wide_brim_hat. accessory = scarf, jewelry",
         "enum": [
           "tshirt",
           "shirt",
@@ -9706,8 +9743,10 @@
           "slacks",
           "shorts",
           "mini_skirt",
+          "midi_skirt",
           "long_skirt",
           "mini_dress",
+          "midi_dress",
           "long_dress",
           "jacket",
           "blazer",

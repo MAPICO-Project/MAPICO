@@ -74,8 +74,17 @@ function safeAttributes(value, requireNote) {
       warmth: WARMTH_LEVELS.includes(value.warmth) ? value.warmth : null }
     : productPrediction(value.category, value.subcategory);
 }
+// 검수 화면에 보여 줄 AI 후보. 지금 분류표에 있는 값만 남긴다(분류표가 바뀌어도 고를 수 없는 후보는 내보내지 않는다).
+function safeCandidates(value) {
+  if (!Array.isArray(value)) return [];
+  return value.filter(c => c && typeof c === 'object' && !Array.isArray(c) && CATEGORIES.has(c.category) &&
+      typeof c.subcategory === 'string' && subcategoryAllowed(c.category, c.subcategory) &&
+      typeof c.score === 'number' && Number.isFinite(c.score) && c.score >= 0 && c.score <= 1)
+    .slice(0, 5).map(c => ({ category: c.category, subcategory: c.subcategory, score: c.score }));
+}
 function draftDto(row) {
-  const predicted = safeAttributes(row?.predicted_attributes, false);
+  const prediction = safeAttributes(row?.predicted_attributes, false);
+  const predicted = prediction && { ...prediction, category_candidates: safeCandidates(row.predicted_attributes.category_candidates) };
   const current = safeAttributes(row?.current_attributes, true);
   if (!row || !UUID.test(row.id) || !UUID.test(row.batch_id) || !UUID.test(row.asset_id) ||
       !Number.isInteger(row.item_index) || row.item_index < 0 || row.item_index > 5 || !DRAFT_STATUSES.has(row.status) ||

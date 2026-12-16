@@ -1,12 +1,12 @@
 # 옷장 분류표
 
-의류는 대분류 8종과 소분류 36종을 쓴다. 추구미는 별도 목록이다. AI는 미니멀, 캐주얼, 러블리/페미닌, 걸리시 스트릿, Y2K/빈티지, 오피스/클래식, 보헤미안에 1~7번을 쓴다. [프론트 분류 결정](https://github.com/My-Fit-Core/My-Fit-Core-Front/blob/e73f7d75d2d671ef46e0508c6daecc64d28d35bc/docs/analysis/02-design-system.md) · [AI 팀 결정](https://app.notion.com/p/42b2d7a9784380019ea2ca3451e2f518)
+의류는 대분류 8종과 소분류 38종을 쓴다. 추구미는 별도 목록이다. AI는 미니멀, 캐주얼, 러블리/페미닌, 걸리시 스트릿, Y2K/빈티지, 오피스/클래식, 보헤미안에 1~7번을 쓴다. [프론트 분류 결정](https://github.com/My-Fit-Core/My-Fit-Core-Front/blob/e73f7d75d2d671ef46e0508c6daecc64d28d35bc/docs/analysis/02-design-system.md) · [AI 팀 결정](https://app.notion.com/p/42b2d7a9784380019ea2ca3451e2f518)
 
 | 대분류 | 소분류 | 수 |
 |---|---|---:|
 | 상의 `top` | tshirt, shirt, blouse, knit, hoodie, sweatshirt, sleeveless | 7 |
-| 하의 `bottom` | jeans, slacks, shorts, mini_skirt, long_skirt | 5 |
-| 원피스 `dress` | mini_dress, long_dress | 2 |
+| 하의 `bottom` | jeans, slacks, shorts, mini_skirt, midi_skirt, long_skirt | 6 |
+| 원피스 `dress` | mini_dress, midi_dress, long_dress | 3 |
 | 아우터 `outerwear` | jacket, blazer, coat, cardigan, padding | 5 |
 | 신발 `shoes` | sneakers, flats, loafers, heels, boots, sandals | 6 |
 | 가방 `bag` | shoulder_bag, tote_bag, backpack, crossbody_bag | 4 |
@@ -17,7 +17,8 @@
 
 - 기존 옷장·검수 기록의 `accessory / hat`은 `hat / null`로 옮긴다. 사용자가 세부 종류를 고른다. 기존 머플러는 `accessory / scarf`로 옮긴다.
 - 목록에서 빠진 소분류는 비운다. 확정 의류에는 이전 값을 `legacy_subcategory`에 보관한다. 초안에는 원본 예측값을 보관한다. 과거 게시물의 스냅샷은 게시 당시 분류를 표시한다.
-- AI v1 분석 결과의 `accessory / hat`은 모자 초안으로 받는다. AI v1 추천 요청에서는 모자를 `hat / 소분류`로 보낸다. 소분류를 고르기 전이면 `hat / null`로 보낸다. 제품 옷장에는 사용자가 선택한 소분류를 저장한다. [AI 분류표](https://github.com/My-Fit-Core/My-fit-core-ai/blob/develop/configs/categories.yaml)
+- AI는 모자 분석 결과에 `hat / 소분류`를 보낸다. 예를 들어 비니는 `hat / beanie`다. 백엔드는 이전 형식인 `accessory / hat`도 `hat / null`로 받는다. 추천을 요청할 때는 사용자가 고른 모자 소분류를 그대로 보낸다. 소분류가 없으면 `hat / null`로 보낸다. [AI 분류표](https://github.com/My-Fit-Core/My-fit-core-ai/blob/develop/configs/categories.yaml)
+- 초안을 조회하거나 수정하면 `predicted_attributes.category_candidates`에 유효한 AI 후보가 최대 5개 나온다. 검수 화면은 AI의 순서대로 최대 3개를 표시한다. 사용자가 고른 분류는 `current_attributes`에 있다.
 
 ## 이름 없는 비니 등록
 

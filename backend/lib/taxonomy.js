@@ -2,8 +2,8 @@
 export const GARMENT_CATEGORIES = Object.freeze(['outerwear', 'top', 'bottom', 'dress', 'shoes', 'bag', 'hat', 'accessory']);
 export const SUBCATEGORIES = Object.freeze({
   top: Object.freeze(['tshirt', 'shirt', 'blouse', 'knit', 'hoodie', 'sweatshirt', 'sleeveless']),
-  bottom: Object.freeze(['jeans', 'slacks', 'shorts', 'mini_skirt', 'long_skirt']),
-  dress: Object.freeze(['mini_dress', 'long_dress']),
+  bottom: Object.freeze(['jeans', 'slacks', 'shorts', 'mini_skirt', 'midi_skirt', 'long_skirt']),
+  dress: Object.freeze(['mini_dress', 'midi_dress', 'long_dress']),
   outerwear: Object.freeze(['jacket', 'blazer', 'coat', 'cardigan', 'padding']),
   shoes: Object.freeze(['sneakers', 'flats', 'loafers', 'heels', 'boots', 'sandals']),
   bag: Object.freeze(['shoulder_bag', 'tote_bag', 'backpack', 'crossbody_bag']),
