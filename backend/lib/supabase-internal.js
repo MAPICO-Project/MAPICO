@@ -29,6 +29,11 @@ export function createInternalClient({ env, request = fetch, requestId }) {
     if (response.status === 200 && payload === null && name === 'find_weather_snapshot') return { missing: true };
     if (response.status === 200 && payload && typeof payload === 'object') return { data: payload };
     const message = typeof payload?.message === 'string' ? payload.message : '';
+      // AI를 기다리는 사이 탈퇴·만료 등으로 저장 전제가 사라질 수 있다. 조회용 missing을 저장 성공으로 넘기지 않는다.
+      if (name === 'store_recommendation' && ['recommendation_not_found', 'weather_not_found', 'weather_snapshot_not_found',
+          'stale_recommendation_reservation', 'recommendation_result_conflict'].includes(message)) {
+        return { error: failure(409, 'RECOMMENDATION_CONFLICT', requestId), conflict: message };
+      }
     if (['weather_snapshot_not_found', 'weather_not_found', 'recommendation_not_found'].includes(message)) return { missing: true };
     if (message === 'idempotency_conflict') return { error: failure(409, 'IDEMPOTENCY_CONFLICT', requestId) };
     if (['inactive_garment', 'garment_unavailable', 'invalid_weather_slot', 'weather_snapshot_not_eligible',

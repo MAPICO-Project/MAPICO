@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHandler as createRecommendation } from '../api/v1/recommendations/index.js';
 import { createHandler as getRecommendation } from '../api/v1/recommendations/[recommendationId]/index.js';
-import { aiServerUrl, styleSelection, validateRecommendResult, wardrobeItem, weatherInput } from '../lib/ai-recommend.js';
+import { aiServerUrl, requestAiRecommendation, styleSelection, validateRecommendResult, wardrobeItem, weatherInput } from '../lib/ai-recommend.js';
 import { combinations, missingCategories } from '../lib/recommendations.js';
 
 const requestId = '11111111-1111-4111-8111-111111111111'; const userId = '22222222-2222-4222-8222-222222222222';
@@ -44,7 +44,7 @@ function daily(styleResult, review = 'skipped') {
   return response(200, { results: [{ style_id: 3, ...styleResult }], review, llm_tokens: null });
 }
 function scenario({ env = aiEnv, ai, preferences, aesthetics, requestedCount = 3, aiTimeoutMs, feedbackStatus = 200,
-  closet = garments, failCategory, chip } = {}) {
+  closet = garments, failCategory, chip, storeError } = {}) {
   const captured = { aiCalls: [], logs: [], queries: [] };
   const request = async (url, options) => {
     const value = String(url);
@@ -83,7 +83,11 @@ function scenario({ env = aiEnv, ai, preferences, aesthetics, requestedCount = 3
     }
     if (value.includes('/rest/v1/aesthetics')) { captured.aestheticsUrl = value; return response(200, aesthetics ?? [
       { id: mainAesthetic, style_id: 3 }, { id: subAesthetic, style_id: 5 }, { id: thirdAesthetic, style_id: 7 }]); }
-    if (value.includes('/rpc/store_recommendation')) { captured.store = JSON.parse(options.body); return response(200, { recommendation_id: recommendationId, replayed: false }); }
+    if (value.includes('/rpc/store_recommendation')) {
+      captured.store = JSON.parse(options.body);
+      if (storeError) return response(400, { message: storeError });
+      return response(200, { recommendation_id: recommendationId, replayed: false });
+    }
     if (value.includes('/rest/v1/recommendation_requests')) return response(200, [{ id: recommendationId, weather_snapshot_id: snapshotId, tpo: null,
       target_date: '2026-10-01', requested_count: requestedCount, status: captured.store?.p_outfits.length ? 'ready' : 'insufficient_wardrobe',
       engine_version: captured.store?.p_engine_version ?? 'deterministic-g10-v1', rules_version: captured.store?.p_rules_version ?? 'weather-category-aesthetic-g10-v1',
@@ -206,6 +210,70 @@ for (const [name, options, cause] of [
     assert.equal(JSON.stringify(captured.logs).includes(secret), false);
   });
 }
+
+for (const storeError of ['recommendation_not_found', 'weather_not_found', 'stale_recommendation_reservation', 'recommendation_result_conflict']) {
+  test(`AI 대기 중 저장 조건이 달라지면 예비 코디를 반환하지 않고 409로 응답한다 (${storeError})`, async () => {
+    const { captured, invoke } = scenario({ aiTimeoutMs: 10, ai: () => new Promise(() => {}), storeError });
+    const result = await invoke();
+    assert.ok(captured.store.p_outfits.length);
+    assert.equal(result.statusCode, 409);
+    assert.equal(result.body.error.code, 'RECOMMENDATION_CONFLICT');
+    assert.equal(result.body.outfits, undefined);
+    assert.deepEqual(captured.logs.at(-1), { event: 'recommendation_store_failed', cause: storeError, request_id: requestId });
+  });
+}
+
+test('세부 분류가 없는 상의와 하의는 AI를 기다리지 않고 예비 추천을 저장한다', async () => {
+  const closet = garments.filter(row => row.category !== 'dress').map(row => ({ ...row, attributes: null }));
+  const { captured, invoke } = scenario({ closet });
+  const result = await invoke();
+  assert.equal(result.statusCode, 201);
+  assert.ok(result.body.outfits.length);
+  assert.deepEqual(captured.aiCalls, []);
+  assert.equal(captured.feedbackIds, undefined);
+  assert.ok(result.body.shortfall_reasons.includes('ai_fallback:no_classified_base'));
+  assert.deepEqual((await invoke('GET')).body, result.body);
+});
+
+test('분류한 원피스가 있으면 상의·하의가 없어도 AI에 보낸다', async () => {
+  const { captured, invoke } = scenario({ closet: garments.slice(2),
+    ai: () => daily({ sets: [{ item_ids: [dressId, shoesId], score: 0.9 }] }) });
+  const result = await invoke();
+  assert.equal(result.body.engine_version, 'ai-server-daily-v1');
+  assert.equal(captured.aiCalls.length, 1);
+});
+
+test('동시 추구미 요청은 하루 추천을 한 번만 호출하고 각자 고른 추구미와 개수를 지킨다', async () => {
+  let calls = 0;
+  const request = async () => {
+    calls++;
+    return response(200, { review: 'applied', results: [
+      { style_id: 3, sets: [{ item_ids: [topId, bottomId], score: 0.9 }, { item_ids: [dressId], score: 0.8 }] },
+      { style_id: 5, sets: [{ item_ids: [dressId, shoesId], score: 0.6 }] }
+    ] });
+  };
+  const options = { env: aiEnv, request, userId, styleId: 3, requestedCount: 3,
+    wardrobeIds: new Set(garments.map(row => row.id)), payload: { style_ids: [3, 5], wardrobe: garments, weather: { temperature: 8 } } };
+  const [main, sub] = await Promise.all([requestAiRecommendation({ ...options, requestedCount: 1 }),
+    requestAiRecommendation({ ...options, styleId: 5 })]);
+  assert.equal(main.data.sets.length, 1);
+  assert.deepEqual(sub.data.sets[0].item_ids, [dressId, shoesId]);
+  assert.equal((await requestAiRecommendation(options)).data.sets.length, 2);
+  assert.equal(calls, 1);
+  await requestAiRecommendation({ ...options, payload: { ...options.payload, weather: { temperature: 10 } } });
+  await requestAiRecommendation({ ...options, userId: requestId });
+  assert.equal(calls, 3);
+});
+
+test('AI 응답이 시간 안에 오지 않으면 예비 추천을 만들고 다음 호출은 새로 시도한다', async () => {
+  let calls = 0;
+  const request = async () => ++calls === 1 ? new Promise(() => {}) : daily({ sets: [{ item_ids: [dressId], score: 1 }] });
+  const options = { env: aiEnv, request, userId, styleId: 3, requestedCount: 1, timeoutMs: 15,
+    payload: { style_ids: [3], wardrobe: [garments[2]] }, wardrobeIds: new Set([dressId]) };
+  assert.equal((await requestAiRecommendation(options)).fallback, 'timeout');
+  assert.equal((await requestAiRecommendation(options)).data.sets.length, 1);
+  assert.equal(calls, 2);
+});
 
 test('AI env missing: no AI call, no engine override, existing deterministic behaviour', async () => {
   for (const env of [baseEnv, { ...baseEnv, AI_SERVER_BASE_URL: 'https://ai.example.test' }, { ...baseEnv, AI_SERVER_SECRET: secret },

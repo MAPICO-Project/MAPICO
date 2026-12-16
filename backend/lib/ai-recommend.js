@@ -4,13 +4,15 @@
 // 백엔드는 옷장·날씨·추구미를 모아 보내고, 응답을 엄격히 검사한 뒤 저장 형식으로 바꾼다.
 // 실패(설정 없음·시간 초과·2xx 아님·응답 형식 오류)는 사용자 오류로 만들지 않는다. 호출자는 기존 규칙 엔진으로 대신한다.
 // 비밀값(AI_SERVER_SECRET)은 서버 환경변수에서만 읽고 응답·로그에 넣지 않는다.
+import { createHash } from 'node:crypto';
 import { SUBCATEGORIES, WARMTH_LEVELS } from './taxonomy.js';
 
 export const AI_ENGINE_VERSION = 'ai-server-daily-v1';
 const REVIEW_STATES = new Set(['applied', 'skipped', 'failed', 'unreadable']);
 export const AI_RULES_VERSION = 'my-fit-core-ai-api-v1';
-// AI 추천 서버가 꺼져 있다 켜지면 약 5초가 걸린다(추천 전용 CPU 서버, 2026-12-16). 그 안에 답을 받게 10초를 기다린다.
-export const AI_TIMEOUT_MS = 10000;
+// 추천은 AI의 4초 LLM 검수와 통신 시간을 허용한다. 빈틈 안내에는 LLM이 필요 없다.
+export const AI_TIMEOUT_MS = 5500;
+export const GAPS_TIMEOUT_MS = 2000;
 const SECRET_HEADER = 'X-AI-Server-Secret';
 const MAX_RESPONSE_BYTES = 262144;
 const MAX_SUB_STYLES = 2;
@@ -157,6 +159,32 @@ export function mapAiReasons(reasons) {
 
 function cleanup(timer) { clearTimeout(timer); }
 
+// 인증과 옷장 조회는 매번 수행한다. 같은 인스턴스에서 사용자와 AI 입력이 모두 같을 때만
+// 진행 중인 호출과 검증한 결과를 공유한다. 추천 저장과 멱등 키는 요청마다 따로 처리한다.
+const caches = new WeakMap();
+const CACHE_LIMIT = 64;
+const CACHE_MS = 30_000;
+async function sharedResult({ request, userId, url, payload }, load) {
+  if (!userId || !url) return load();
+  let cache = caches.get(request);
+  if (!cache) { cache = new Map(); caches.set(request, cache); }
+  const key = createHash('sha256').update(JSON.stringify([userId, url, payload])).digest('hex');
+  const now = Date.now();
+  for (const [id, entry] of cache) if (entry.expires <= now) cache.delete(id);
+  const hit = cache.get(key);
+  if (hit) return hit.promise;
+  if (cache.size >= CACHE_LIMIT) cache.delete(cache.keys().next().value);
+  const entry = { promise: load(), expires: Infinity };
+  cache.set(key, entry);
+  try {
+    const result = await entry.promise;
+    if (result.data) entry.expires = Date.now() + CACHE_MS;
+    return result;
+  } finally {
+    if (entry.expires === Infinity && cache.get(key) === entry) cache.delete(key);
+  }
+}
+
 // /daily 응답 { results[{style_id, sets, reasons}], review } → 고른 추구미의 { sets, reasons, review }.
 // 그 추구미 결과가 없거나 세트가 0개면 null(호출자가 예비 추천으로 대신한다).
 export function pickDailyResult(value, styleId) {
@@ -188,12 +216,23 @@ async function postAi({ env, request, url, payload, timeoutMs }) {
 }
 
 // POST /v1/recommend/daily. 결과: { data: {sets, reasons, review} } 또는 { fallback: '<원인>' }. 예외를 밖으로 던지지 않는다.
-export async function requestAiRecommendation({ env, request = fetch, payload, styleId, wardrobeIds, requestedCount, timeoutMs = AI_TIMEOUT_MS }) {
-  const posted = await postAi({ env, request, url: aiServerUrl(env), payload, timeoutMs });
-  if (posted.fallback) return posted;
-  const picked = pickDailyResult(posted.value, styleId);
-  const result = picked && validateRecommendResult(picked, wardrobeIds, requestedCount);
-  return result ? { data: { ...result, review: picked.review } } : { fallback: 'invalid_response' };
+export async function requestAiRecommendation({ env, request = fetch, userId, payload, styleId, wardrobeIds, requestedCount, timeoutMs = AI_TIMEOUT_MS }) {
+  const url = aiServerUrl(env);
+  const daily = await sharedResult({ request, userId, url, payload }, async () => {
+    const posted = await postAi({ env, request, url, payload, timeoutMs });
+    if (posted.fallback) return posted;
+    // 한 번 받은 /daily에서 각 칩의 유효한 결과만 보관한다. 선택한 칩과 표시 개수는 호출자마다 다르다.
+    const styles = new Map();
+    for (const id of payload.style_ids) {
+      const picked = pickDailyResult(posted.value, id);
+      const result = picked && validateRecommendResult(picked, wardrobeIds, 3);
+      if (result) styles.set(id, { ...result, review: picked.review });
+    }
+    return styles.size ? { data: styles } : { fallback: 'invalid_response' };
+  });
+  if (daily.fallback) return daily;
+  const result = daily.data.get(styleId);
+  return result ? { data: { ...result, sets: result.sets.slice(0, requestedCount) } } : { fallback: 'invalid_response' };
 }
 
 const BAND_LABELS = { cold: '추운', mild: '선선한', warm: '따뜻한' };
@@ -237,9 +276,12 @@ export function validateGaps(value) {
   return gaps;
 }
 
-export async function requestAiGaps({ env, request = fetch, payload, timeoutMs = AI_TIMEOUT_MS }) {
-  const posted = await postAi({ env, request, url: aiServerUrl(env, 'v1/wardrobe/gaps'), payload, timeoutMs });
-  if (posted.fallback) return posted;
-  const gaps = validateGaps(posted.value);
-  return gaps ? { data: gaps } : { fallback: 'invalid_response' };
+export async function requestAiGaps({ env, request = fetch, userId, payload, timeoutMs = GAPS_TIMEOUT_MS }) {
+  const url = aiServerUrl(env, 'v1/wardrobe/gaps');
+  return sharedResult({ request, userId, url, payload }, async () => {
+    const posted = await postAi({ env, request, url, payload, timeoutMs });
+    if (posted.fallback) return posted;
+    const gaps = validateGaps(posted.value);
+    return gaps ? { data: gaps } : { fallback: 'invalid_response' };
+  });
 }

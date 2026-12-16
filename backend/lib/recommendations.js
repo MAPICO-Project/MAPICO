@@ -6,7 +6,7 @@ import { createInternalClient } from './supabase-internal.js';
 import { readOotd } from './outfits.js';
 import { GARMENT_CATEGORIES, SUBCATEGORIES } from './taxonomy.js';
 import { currentWeatherSlot, regionCoordinates, resolveWeather, skyValue, weatherGrid } from './weather.js';
-import { AI_ENGINE_VERSION, AI_RULES_VERSION, AI_TIMEOUT_MS, aiServerUrl, buildRecommendRequest, mapAiReasons, outfitsFromAi,
+import { AI_ENGINE_VERSION, AI_RULES_VERSION, aiServerUrl, buildRecommendRequest, mapAiReasons, outfitsFromAi,
   requestAiGaps, requestAiRecommendation, styleSelection, wardrobeItem } from './ai-recommend.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -189,8 +189,11 @@ async function readRecommendation(client, internal, userId, recommendationId, re
   if (!Array.isArray(requestResult.data) || requestResult.data.length > 1) return { error: failure(500, 'INTERNAL_ERROR', requestId) };
   if (requestResult.data.length === 0) return { error: failure(404, 'RECOMMENDATION_NOT_FOUND', requestId) };
   const row = requestResult.data[0];
-  const outfitResult = await client.select('outfit_recommendations', [['select', 'id,rank,scores,reason_facts,explanation,explanation_source'],
-    ['user_id', `eq.${userId}`], ['request_id', `eq.${recommendationId}`], ['order', 'rank.asc']]);
+  const [outfitResult, weatherResult] = await Promise.all([
+    client.select('outfit_recommendations', [['select', 'id,rank,scores,reason_facts,explanation,explanation_source'],
+      ['user_id', `eq.${userId}`], ['request_id', `eq.${recommendationId}`], ['order', 'rank.asc']]),
+    internal.getWeatherSnapshot(row.weather_snapshot_id)
+  ]);
   if (outfitResult.error) return outfitResult;
   const outfits = outfitResult.data;
   if (!Array.isArray(outfits) || outfits.length > 3) return { error: failure(500, 'INTERNAL_ERROR', requestId) };
@@ -202,7 +205,6 @@ async function readRecommendation(client, internal, userId, recommendationId, re
     if (itemResult.error) return itemResult; if (!Array.isArray(itemResult.data)) return { error: failure(500, 'INTERNAL_ERROR', requestId) };
     itemRows = itemResult.data;
   }
-  const weatherResult = await internal.getWeatherSnapshot(row.weather_snapshot_id);
   if (weatherResult.error || weatherResult.missing) return { error: weatherResult.error ?? failure(500, 'INTERNAL_ERROR', requestId) };
   const weather = validWeather(weatherResult.data, row.weather_was_stale);
   const selected = row.selected_aesthetic_id ?? null;
@@ -244,14 +246,23 @@ async function aiStyleContext(auth, preferences, scores, selectedAestheticId) {
 
 // AI 추천 준비·호출. 결과는 { data } 또는 { fallback: 원인 }이다. 이 함수의 실패는 사용자 오류가 되지 않는다.
 // 원인: insufficient_wardrobe(2벌 미만, 호출 안 함), no_aesthetic, style_lookup_failed, unmapped_style,
-//   timeout, network, http_<상태>, invalid_response.
+//   no_classified_base, timeout, network, http_<상태>, invalid_response.
 async function aiRecommendation({ auth, dependencies, rows, scores, preferences, selectedAestheticId, weather, requestedCount }) {
   const result = await (async () => {
     if (rows.length < MIN_GARMENTS) return { fallback: 'insufficient_wardrobe' };
-    const context = await aiStyleContext(auth, preferences, scores, selectedAestheticId);
+    // AI recommend/scoring.py의 _known_items와 bases 규칙. 세부 분류가 없는 옷도 예비 추천에는 쓴다.
+    const classified = new Set(rows.filter(row => SUBCATEGORIES[row.category]?.includes(row.attributes?.subcategory))
+      .map(row => row.category));
+    if (!classified.has('dress') && !(classified.has('top') && classified.has('bottom'))) {
+      return { fallback: 'no_classified_base' };
+    }
+    if (!selectedAestheticId || !preferences.length) return { fallback: 'no_aesthetic' };
+    const [context, feedback] = await Promise.all([
+      aiStyleContext(auth, preferences, scores, selectedAestheticId),
+      auth.client.rpc('get_my_recommendation_wear_feedback', { p_garment_ids: rows.map(row => row.id) })
+    ]);
     if (context.fallback) return context;
     const { styles, styleScores } = context;
-    const feedback = await auth.client.rpc('get_my_recommendation_wear_feedback', { p_garment_ids: rows.map(row => row.id) });
     if (feedback.error) {
       (dependencies.logger ?? console).warn(JSON.stringify({ event: 'recommendation_wear_feedback_unavailable', request_id: dependencies.requestId }));
     }
@@ -261,7 +272,7 @@ async function aiRecommendation({ auth, dependencies, rows, scores, preferences,
     });
     return requestAiRecommendation({ env: dependencies.env, request: dependencies.aiRequest ?? dependencies.request ?? fetch,
       payload: buildRecommendRequest({ weather, styles, wardrobe }), styleId: styles.main_style_id, wardrobeIds: new Set(wardrobe.map(item => item.item_id)),
-      requestedCount, timeoutMs: dependencies.aiTimeoutMs ?? AI_TIMEOUT_MS });
+      userId: auth.user.id, requestedCount, timeoutMs: dependencies.aiTimeoutMs });
   })();
   if (result.fallback) {
     // 원인 코드만 남긴다. 비밀값·응답 본문·옷 정보는 기록하지 않는다.
@@ -307,10 +318,12 @@ export async function createRecommendation(req, dependencies) {
     return replay.error ? replay.error : { status: 201, headers: baseHeaders(dependencies.requestId), body: replay.data };
   }
   if (!UUID.test(reservation.data.reservation_token)) return failure(500, 'INTERNAL_ERROR', dependencies.requestId);
-  const weatherResult = await resolveWeather(input.data.location.lat, input.data.location.lon, { ...dependencies,
-    request: dependencies.request ?? fetch, now: () => now, env: dependencies.env, requestId: dependencies.requestId });
+  const [weatherResult, garmentsResult] = await Promise.all([
+    resolveWeather(input.data.location.lat, input.data.location.lon, { ...dependencies,
+      request: dependencies.request ?? fetch, now: () => now, env: dependencies.env, requestId: dependencies.requestId }),
+    recommendationGarments(auth, dependencies.requestId)
+  ]);
   if (weatherResult.error) return weatherResult.error;
-  const garmentsResult = await recommendationGarments(auth, dependencies.requestId);
   if (garmentsResult.error) return garmentsResult.error;
   const candidateIds = garmentsResult.data.map(row => row.id);
   const scoresResult = !candidateIds.length ? { data: [] } : await auth.client.select('garment_aesthetic_scores', [
@@ -350,7 +363,11 @@ export async function createRecommendation(req, dependencies) {
   const stored = await internal.storeRecommendation({ p_request_id: reservation.data.request_id,
     p_reservation_token: reservation.data.reservation_token, p_weather_snapshot_id: weatherResult.data.id,
     p_weather_was_stale: weatherResult.data.is_stale, p_outfits: storedOutfits, p_shortfall_reasons: shortfall, ...engine });
-  if (stored.error) return stored.error;
+  if (stored.error) {
+    (dependencies.logger ?? console).warn(JSON.stringify({ event: 'recommendation_store_failed',
+      cause: stored.conflict ?? stored.error.body.error.code, request_id: dependencies.requestId }));
+    return stored.error;
+  }
   const recommendationId = stored.data.recommendation_id ?? reservation.data.request_id;
   if (!UUID.test(recommendationId)) return failure(500, 'INTERNAL_ERROR', dependencies.requestId);
   const result = await readRecommendation(auth.client, internal, auth.user.id, recommendationId.toLowerCase(), dependencies.requestId);
@@ -396,13 +413,15 @@ export async function closetGaps(req, dependencies) {
     return done([]);
   };
   if (!aiServerUrl(dependencies.env, 'v1/wardrobe/gaps')) return done([]);
-  const preferencesResult = await auth.client.select('user_aesthetic_preferences', [['select', 'aesthetic_id,role'],
-    ['user_id', `eq.${auth.user.id}`], ['order', 'aesthetic_id.asc']]);
+  const [preferencesResult, garmentsResult] = await Promise.all([
+    auth.client.select('user_aesthetic_preferences', [['select', 'aesthetic_id,role'],
+      ['user_id', `eq.${auth.user.id}`], ['order', 'aesthetic_id.asc']]),
+    recommendationGarments(auth, dependencies.requestId)
+  ]);
   if (preferencesResult.error) return preferencesResult.error;
   const preferences = (Array.isArray(preferencesResult.data) ? preferencesResult.data : [])
     .filter(preference => UUID.test(preference?.aesthetic_id) && ['main', 'sub'].includes(preference.role))
     .map(preference => ({ ...preference, aesthetic_id: preference.aesthetic_id.toLowerCase() }));
-  const garmentsResult = await recommendationGarments(auth, dependencies.requestId);
   if (garmentsResult.error) return garmentsResult.error;
   const rows = garmentsResult.data.slice(0, CANDIDATE_LIMIT);
   const scoresResult = !rows.length ? { data: [] } : await auth.client.select('garment_aesthetic_scores', [
@@ -417,6 +436,6 @@ export async function closetGaps(req, dependencies) {
   const wardrobe = rows.map(row => wardrobeItem(row, context.styleScores.get(row.id.toLowerCase())));
   const result = await requestAiGaps({ env: dependencies.env, request: dependencies.aiRequest ?? dependencies.request ?? fetch,
     payload: { main_style_id: context.styles.main_style_id, sub_style_ids: context.styles.sub_style_ids, wardrobe },
-    timeoutMs: dependencies.aiTimeoutMs ?? AI_TIMEOUT_MS });
+    userId: auth.user.id, timeoutMs: dependencies.aiTimeoutMs });
   return result.fallback ? skip(result.fallback) : done(result.data);
 }

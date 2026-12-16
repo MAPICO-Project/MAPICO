@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHandler } from '../api/v1/closet/gaps.js';
+import { requestAiGaps } from '../lib/ai-recommend.js';
 
 const userId = '22222222-2222-4222-8222-222222222222'; const requestId = '11111111-1111-4111-8111-111111111111';
 const mainAesthetic = '99999999-9999-4999-8999-999999999991'; const subAesthetic = '99999999-9999-4999-8999-999999999992';
@@ -71,4 +72,38 @@ test('옷장 빈틈: AI 설정이 없으면 부르지 않고 빈 목록', async 
   const { result, captured } = await run({ env: baseEnv });
   assert.deepEqual(result.body, { gaps: [] });
   assert.equal(captured.aiCalls.length, 0);
+});
+
+test('빈틈 분석은 동일한 요청만 공유하고 옷장·추구미·계정 변경과 30초 경과를 반영한다', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1000 });
+  let calls = 0;
+  const request = async () => { calls++; return response(200, { gaps: [gap] }); };
+  const payload = { main_style_id: 1, sub_style_ids: [7], wardrobe: [{ item_id: topId }] };
+  const options = { env: aiEnv, userId, payload, request };
+  const [a, b] = await Promise.all([requestAiGaps(options), requestAiGaps(options)]);
+  assert.deepEqual(a.data, b.data);
+  assert.equal(a.data.length, 1);
+  t.mock.timers.tick(29_999);
+  await requestAiGaps(options);
+  assert.equal(calls, 1);
+  t.mock.timers.tick(1);
+  await requestAiGaps(options);
+  await requestAiGaps({ ...options, userId: requestId });
+  await requestAiGaps({ ...options, payload: { ...payload, main_style_id: 3 } });
+  await requestAiGaps({ ...options, payload: { ...payload, wardrobe: [{ item_id: bottomId }] } });
+  assert.equal(calls, 5);
+});
+
+test('빈틈 분석의 지연과 잘못된 응답은 캐시에 남기지 않는다', async () => {
+  let calls = 0;
+  const request = async () => {
+    calls++;
+    if (calls === 1) return new Promise(() => {});
+    return response(200, { gaps: calls === 2 ? [{ code: 'invalid' }] : [gap] });
+  };
+  const options = { env: aiEnv, request, userId, timeoutMs: 15, payload: { main_style_id: 1, wardrobe: [] } };
+  assert.equal((await requestAiGaps(options)).fallback, 'timeout');
+  assert.equal((await requestAiGaps(options)).fallback, 'invalid_response');
+  assert.equal((await requestAiGaps(options)).data.length, 1);
+  assert.equal(calls, 3);
 });
