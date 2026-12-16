@@ -20,7 +20,8 @@ export function createInternalClient({ env, request = fetch, requestId }) {
     catch { return null; }
   }
   async function internalRpc(name, args) {
-    const allowed = new Set(['find_weather_snapshot', 'upsert_weather_snapshot', 'get_weather_snapshot', 'store_recommendation']);
+    const allowed = new Set(['find_weather_snapshot', 'upsert_weather_snapshot', 'get_weather_snapshot', 'store_recommendation',
+      'follow_inputs', 'store_follow_result']);
     if (!allowed.has(name)) return { error: failure(500, 'INTERNAL_ERROR', requestId) };
     const url = new URL(`/rest/v1/rpc/${name}`, base);
     const response = await call(url, { method: 'POST', headers: { ...internalHeaders, 'Content-Type': 'application/json' }, body: JSON.stringify(args) });
@@ -127,6 +128,8 @@ export function createInternalClient({ env, request = fetch, requestId }) {
     upsertWeatherSnapshot(args) { return internalRpc('upsert_weather_snapshot', args); },
     getWeatherSnapshot(snapshotId) { return internalRpc('get_weather_snapshot', { p_snapshot_id: snapshotId }); },
     storeRecommendation(args) { return internalRpc('store_recommendation', args); },
+    followInputs(args) { return internalRpc('follow_inputs', args); },
+    storeFollowResult(args) { return internalRpc('store_follow_result', args); },
     async projectFeedPosts(actorId, postIds) {
       if (typeof actorId !== 'string' || !Array.isArray(postIds) || postIds.length < 1 || postIds.length > 100) {
         return { error: failure(500, 'INTERNAL_ERROR', requestId) };

@@ -195,7 +195,7 @@ export function pickDailyResult(value, styleId) {
 }
 
 // AI 서버에 JSON POST. 결과: { value: <파싱한 응답> } 또는 { fallback: '<원인>' }. 예외를 밖으로 던지지 않는다.
-async function postAi({ env, request, url, payload, timeoutMs }) {
+export async function postAi({ env, request, url, payload, timeoutMs }) {
   if (!url) return { fallback: 'not_configured' };
   const controller = new AbortController();
   let timer;

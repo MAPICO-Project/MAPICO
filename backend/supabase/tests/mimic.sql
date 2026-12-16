@@ -126,6 +126,64 @@ do $$ begin
 end $$;
 reset role;
 
+-- AI 선택이 기존 점수 순위를 바꿔도 최초 결과만 저장하고, 사진 변경과 잘못된 후보를 거부한다.
+savepoint follow_fixture;
+delete from public.feed_post_items where id='78200000-0000-4000-8000-000000000002';
+do $$ begin
+ if has_function_privilege('authenticated','public.follow_inputs(uuid,uuid)','execute')
+  or has_function_privilege('anon','public.list_missing_siglip(integer)','execute')
+  or has_function_privilege('authenticated','public.insert_missing_siglip(uuid,uuid,uuid,timestamptz,real[])','execute')
+  or has_function_privilege('authenticated','public.store_follow_result(uuid,uuid,text,text,jsonb)','execute')
+ then raise exception '서버 전용 함수 노출'; end if;
+end $$;
+set local role service_role;
+do $$
+declare actor uuid:='78000000-0000-4000-8000-000000000001';
+ post uuid:='78100000-0000-4000-8000-000000000001'; chosen uuid:='78050000-0000-4000-8000-000000000002';
+ item record; ctx jsonb; picks jsonb; answer jsonb; prior uuid:=auth.uid();
+begin
+ if public.follow_inputs(actor,post)<>'{}'::jsonb then raise exception '누락된 벡터 사용'; end if;
+ for item in select * from jsonb_to_recordset(public.list_missing_siglip(500))
+  as r(id uuid,asset_id uuid,object_id uuid,updated_at timestamptz)
+ loop
+  if public.insert_missing_siglip(item.id,item.asset_id,item.object_id,item.updated_at-interval '1 day',array_fill(0.1::real,array[768]))
+   or not public.insert_missing_siglip(item.id,item.asset_id,item.object_id,item.updated_at,array_fill(0.1::real,array[768]))
+  then raise exception '백필 실패'; end if;
+  if public.insert_missing_siglip(item.id,item.asset_id,item.object_id,item.updated_at,array_fill(0.9::real,array[768]))
+  then raise exception '기존 벡터 덮어쓰기'; end if;
+ end loop;
+ ctx:=public.follow_inputs(actor,post);
+ if ctx->>'revision' is null or jsonb_array_length(ctx->'wardrobe')<>2
+  or public.follow_inputs(actor,'78100000-0000-4000-8000-000000000005')<>'{}'::jsonb
+ then raise exception '소유권과 공개 여부 검사 실패'; end if;
+ picks:=jsonb_build_array(jsonb_build_object('post_item_id',ctx#>>'{post_items,0,item_id}','garment_id',chosen,'similarity',0.86));
+ answer:=public.store_follow_result(actor,post,'follow-test-one',ctx->>'revision',picks);
+ if answer<>'{"stored":true}' or auth.uid() is distinct from prior
+ then raise exception 'AI 결과 적용 오류 %',answer; end if;
+ if public.store_follow_result(actor,post,'follow-test-one',ctx->>'revision',picks)<>'{"stored":false}'
+  or public.store_follow_result(actor,post,'follow-test-stale','stale',picks)<>'{"stored":false}'
+  or public.store_follow_result(actor,post,'follow-test-foreign',ctx->>'revision',
+   jsonb_set(picks,'{0,garment_id}','"78050000-0000-4000-8000-000000000009"'))<>'{"stored":false}'
+ then raise exception '재시도 또는 후보 검증 실패'; end if;
+ if public.store_follow_result(actor,post,'follow-test-zero',ctx->>'revision',
+  jsonb_set(jsonb_set(picks,'{0,garment_id}','null'),'{0,similarity}','null'))<>'{"stored":true}'
+ then raise exception '빈 결과 처리 실패'; end if;
+end $$;
+reset role;
+set local role authenticated;
+select set_config('request.jwt.claim.sub','78000000-0000-4000-8000-000000000001',true);
+do $$ declare p uuid:='78100000-0000-4000-8000-000000000001'; answer jsonb;
+begin
+ answer:=public.create_my_mimic_job(p,'follow-test-one');
+ if answer->>'model_version' is distinct from 'ai-follow-siglip-v1'
+  or answer#>>'{matches,0,garment_id}' is distinct from '78050000-0000-4000-8000-000000000002'
+  or answer::text like '%similarity%' or public.get_my_mimic_job((answer->>'id')::uuid)<>answer
+  or public.create_my_mimic_job(p,'follow-test-zero')->>'status' is distinct from 'no_match'
+ then raise exception '사용자 조회 실패 %',answer; end if;
+end $$;
+reset role;
+rollback to follow_fixture;
+
 -- AI hook: embeddings with a shared model_version blend into the score and mark the model.
 insert into public.garment_embeddings(user_id,garment_id,model_version,embedding) values
  ('78000000-0000-4000-8000-000000000002','78050000-0000-4000-8000-000000000020','emb-v1','{1,0}'),

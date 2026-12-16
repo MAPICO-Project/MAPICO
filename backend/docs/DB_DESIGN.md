@@ -84,7 +84,7 @@ saved_outfits의 source_kind는 manual/recommendation/mimic이며 source_mimic_j
 | mimic_requests | post_id, queued/running/succeeded/no_match/failed, result, model_version | 본인 상태만; raw result/모델 버전 서버 전용 |
 | mimic_source_items | job별 source snapshot. 2026-10-10부터 `post_item_id`·`category`를 추가했고 media 컬럼은 nullable(구 이미지 기반 결과 호환) | 서버 전용 |
 | mimic_candidate_items | job별 본인 garment·cutout·Storage version snapshot | 서버 전용 |
-| garment_embeddings | 옷당 1벡터·model_version. 따라입기 매칭 점수에 혼합하며 채우는 worker는 아직 없음. 계정 삭제 시 CASCADE | 서버 전용 |
+| garment_embeddings | 옷당 특징값 한 개와 모델 버전을 저장한다. 옷 등록을 확정할 때 저장한다. 누락된 값은 `tools/backfill-siglip.mjs`로 확인하고 `--apply`로 채운다. 계정 삭제 시 함께 삭제한다. | 서버 전용 |
 | storage_cleanup_queue | 삭제 후 지울 Storage 객체 경로 대기열(user_id 없음). 소비 worker 미구현 | 서버 전용 |
 | media_uploads | 프로필 이미지·OOTD 사진 업로드: purpose(avatar/ootd_photo), bucket, object_key, MIME·크기, verified_at, attached_at, deleted_at | 본인 조회, 쓰기는 RPC |
 | idempotency_keys | 중복 요청·응답 기록·만료 | 서버 |

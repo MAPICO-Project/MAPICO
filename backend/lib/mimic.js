@@ -2,6 +2,7 @@ import { baseHeaders, failure } from './errors.js';
 import { hasOnlyKeys, readJsonObject } from './json-body.js';
 import { authenticatedUser } from './profile.js';
 import { categorySet } from './taxonomy.js';
+import { tryAiFollow } from './ai-follow.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const KEY = /^[A-Za-z0-9._:-]{8,128}$/;
@@ -73,7 +74,10 @@ export async function createMimicJobResponse(req, dependencies) {
   if (!key || !hasOnlyKeys(body, new Set(['post_id'])) || Object.keys(body).length !== 1 ||
       typeof body.post_id !== 'string' || !UUID.test(body.post_id)) return validation(dependencies.requestId);
   const auth = await authenticatedUser(req, dependencies); if (auth.error) return auth.error;
-  const result = await auth.client.rpc('create_my_mimic_job', { p_post_id: body.post_id.toLowerCase(), p_idempotency_key: key });
+  const args = { p_post_id: body.post_id.toLowerCase(), p_idempotency_key: key };
+  await tryAiFollow(auth.user.id, args, dependencies);
+  // 저장한 결과가 있으면 사용자 권한으로 다시 읽고, 없으면 기존 규칙으로 계산한다.
+  const result = await auth.client.rpc('create_my_mimic_job', args);
   if (result.error) return result.error;
   const dto = resultDto(result.data, dependencies.requestId);
   return dto ? { status: 202, headers: baseHeaders(dependencies.requestId), body: dto }
